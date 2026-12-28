@@ -544,6 +544,10 @@ npm run build         # 构建本机安装包（等价于 tauri build）
 Windows 另有一个 `--no-bundle` 的**免安装单文件 exe**（`uploadPlainBinary`，直接双击运行，依赖系统的 WebView2 Runtime）；
 直接创建 / 更新非 draft 的 GitHub Release（标题 `natproxy desktop v<version>`，自动生成 release notes），
 同时上传 workflow artifacts。Actions 页面手动 `workflow_dispatch` 只构建并上传 artifacts，不创建 Release。
+release 资源文件名统一带平台：`natproxy-<version>-<platform>-<arch>[setup][ext]`，例如
+`natproxy-0.1.0-windows-x64-setup.exe`、`natproxy-0.1.0-windows-x64.exe`（免安装）、
+`natproxy-0.1.0-windows-x64.msi`、`natproxy-0.1.0-darwin-aarch64.dmg`、`natproxy-0.1.0-linux-amd64.deb`
+（`[platform]` 为 `windows` / `linux` / `darwin`）。
 Tauri 不支持跨平台交叉编译，所以每种目标必须跑在对应的 runner 上。
 
 ## License

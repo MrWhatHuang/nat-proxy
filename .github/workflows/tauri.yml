@@ -67,4 +67,5 @@ jobs:
           generateReleaseNotes: true
           uploadWorkflowArtifacts: true
           uploadPlainBinary: ${{ matrix.upload_plain_binary || false }}
+          releaseAssetNamePattern: "[mainBinaryName]-[version]-[platform]-[arch][setup][ext]"
           args: ${{ matrix.args }}
