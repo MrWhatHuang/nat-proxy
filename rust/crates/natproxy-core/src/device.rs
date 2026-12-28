@@ -169,7 +169,20 @@ pub async fn register_once(
             device_id,
             reason: resp.error.unwrap_or_default(),
         }),
-        "auth_err" => bail!("{}", resp.error.unwrap_or_default()),
+        "auth_err" => {
+            // The key is unknown / disabled on the server: this is not a
+            // transient error, so report it as a permanent rejection instead
+            // of retrying forever.
+            let reason = resp.error.unwrap_or_default();
+            Ok(Registration::Denied {
+                device_id,
+                reason: if reason.is_empty() {
+                    "服务端不存在或已停用该密钥".to_string()
+                } else {
+                    reason
+                },
+            })
+        }
         other => bail!("未知响应: {other}"),
     }
 }

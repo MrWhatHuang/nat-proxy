@@ -22,6 +22,16 @@ pub const MAX_MESSAGE_SIZE: usize = 1 << 20;
 
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Error text the server sends (in `auth_err`) when an administrator has
+/// forced this connection offline. Clients treat it as a permanent stop and
+/// must not auto-reconnect.
+pub const ERR_KICKED: &str = "kicked";
+
+/// Returns true when an auth / stream error means "kicked by administrator".
+pub fn is_kicked(err: &str) -> bool {
+    err.contains(ERR_KICKED)
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Message {
     #[serde(rename = "type")]
