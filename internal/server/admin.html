@@ -6,164 +6,547 @@
 <title>NAT Proxy 管理后台</title>
 <style>
   :root {
-    --bg: #0b1220; --panel: #111a2b; --panel2: #16233a; --line: #23324c;
-    --text: #e2e8f0; --muted: #8ea3bf; --accent: #38bdf8; --accent2: #0ea5e9;
-    --ok: #34d399; --warn: #fbbf24; --err: #f87171; --purple: #a78bfa;
+    --bg: #0b1220; --sidebar: #0d1626; --panel: #111a2b; --panel2: #16233a;
+    --line: #23324c; --line-soft: #1a2940; --text: #e2e8f0; --muted: #8ea3bf;
+    --accent: #38bdf8; --accent2: #0ea5e9; --ok: #34d399; --warn: #fbbf24;
+    --err: #f87171; --purple: #a78bfa; --amber: #fbbf24;
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; }
   body {
-    background: radial-gradient(1200px 600px at 20% -10%, #16233a 0%, var(--bg) 55%);
-    color: var(--text); min-height: 100vh;
-    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    min-height: 100vh; color: var(--text);
+    background: radial-gradient(1000px 520px at 30% -20%, rgba(22, 35, 58, .75) 0%, rgba(11, 18, 32, 0) 60%), var(--bg);
+    font: 13.5px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   }
-  .wrap { max-width: 1180px; margin: 0 auto; padding: 28px 24px 60px; }
-  header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 22px; }
-  .brand { font-size: 21px; font-weight: 700; letter-spacing: .3px; }
-  .brand .sub { font-size: 13px; color: var(--muted); font-weight: 400; margin-left: 8px; }
-  .meta { color: var(--muted); font-size: 12px; display: flex; gap: 14px; align-items: center; }
-  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); margin-right: 6px; }
-  .dot.off { background: var(--err); }
+  a { color: inherit; }
+  .hidden { display: none !important; }
+  .role-user .admin-only { display: none !important; }
+  body:not(.ready) .app { visibility: hidden; }
+  .loading { position: fixed; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 13px; z-index: 5; }
+  body.ready .loading { display: none; }
 
-  .stats { display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px; margin-bottom: 22px; }
-  @media (max-width: 900px) { .stats { grid-template-columns: repeat(3, 1fr); } }
-  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
-  .stat .n { font-size: 24px; font-weight: 700; line-height: 1.2; }
-  .stat .l { color: var(--muted); font-size: 12px; margin-top: 4px; }
-  .stat .n.ok { color: var(--ok); }
-  .stat .n.accent { color: var(--accent); }
+  .app { display: flex; min-height: 100vh; }
+  .sidebar {
+    position: fixed; left: 0; top: 0; bottom: 0; width: 232px; z-index: 20;
+    display: flex; flex-direction: column;
+    background: linear-gradient(180deg, #101b2e 0%, #0c1524 100%); border-right: 1px solid var(--line);
+  }
+  .brand { display: flex; align-items: center; gap: 11px; padding: 22px 18px 16px; }
+  .logo {
+    width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; flex: 0 0 auto;
+    background: linear-gradient(135deg, #0ea5e9, #6366f1); color: #fff; box-shadow: 0 8px 22px rgba(14, 165, 233, .24);
+  }
+  .brand-text { font-size: 16px; font-weight: 700; letter-spacing: .3px; line-height: 1.2; }
+  .brand-text .brand-sub { font-size: 11px; font-weight: 400; color: var(--muted); margin-top: 2px; letter-spacing: 0; }
+  .nav { display: grid; gap: 4px; align-content: start; padding: 8px 12px; flex: 1; }
+  .nav-label { padding: 10px 10px 5px; font-size: 10.5px; color: #5e718c; letter-spacing: .1em; }
+  .nav-item {
+    display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 9px;
+    color: var(--muted); text-decoration: none; font-size: 13.5px; font-weight: 500; white-space: nowrap;
+    transition: background .15s, color .15s;
+  }
+  .nav-item svg { width: 18px; height: 18px; flex: 0 0 auto; }
+  .nav-item:hover { background: #15223a; color: var(--text); }
+  .nav-item.active {
+    color: #e0f2fe; background: linear-gradient(90deg, rgba(14, 165, 233, .2), rgba(14, 165, 233, .05));
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+  .sidebar-foot { padding: 12px; border-top: 1px solid rgba(35, 50, 76, .65); }
+  .user-mini { display: flex; align-items: center; gap: 10px; padding: 6px 6px 12px; min-width: 0; }
+  .avatar {
+    width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; flex: 0 0 auto;
+    background: linear-gradient(135deg, #1d4ed8, #0ea5e9); color: #e0f2fe; font-size: 13px; font-weight: 700;
+  }
+  .user-mini .uname { font-size: 13px; font-weight: 600; max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .user-mini .urole { font-size: 11px; color: var(--muted); margin-top: 1px; }
+  .logout-btn {
+    width: 100%; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    padding: 8px; border-radius: 8px; border: 1px solid var(--line); background: transparent;
+    color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; transition: all .15s;
+  }
+  .logout-btn svg { width: 15px; height: 15px; }
+  .logout-btn:hover { color: var(--err); border-color: #5a2c2c; background: #241416; }
 
-  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; margin-bottom: 20px; overflow: hidden; }
-  .panel-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid var(--line); }
-  .panel-head h2 { font-size: 15px; margin: 0; font-weight: 600; }
-  .panel-head .hint { color: var(--muted); font-size: 12px; margin-left: 10px; font-weight: 400; }
-  .table-wrap { overflow-x: auto; }
-  table { width: 100%; border-collapse: collapse; }
-  th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 500; padding: 10px 14px; border-bottom: 1px solid var(--line); white-space: nowrap; }
-  td { padding: 11px 14px; border-bottom: 1px solid #1b2a42; vertical-align: middle; }
-  tr:last-child td { border-bottom: 0; }
-  tbody tr:hover { background: #142136; }
-  .empty { padding: 28px; text-align: center; color: var(--muted); }
+  .main { flex: 1; min-width: 0; margin-left: 232px; display: flex; flex-direction: column; }
+  .topbar {
+    position: sticky; top: 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 15px 28px; background: rgba(11, 18, 32, .86); backdrop-filter: blur(10px);
+    border-bottom: 1px solid rgba(35, 50, 76, .65);
+  }
+  .topbar h1 { font-size: 19px; margin: 0; font-weight: 650; letter-spacing: .2px; }
+  .page-sub { color: var(--muted); font-size: 12px; margin-top: 3px; }
+  .top-actions { display: flex; align-items: center; gap: 9px; justify-content: flex-end; flex-wrap: wrap; }
+  .status-pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px;
+    background: #111b2c; border: 1px solid var(--line); font-size: 12px; color: var(--muted); white-space: nowrap;
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px rgba(52, 211, 153, .13); }
+  .dot.off { background: var(--err); box-shadow: 0 0 0 3px rgba(248, 113, 113, .13); }
+  .ver { font-size: 11px; color: #657892; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .icon-btn {
+    width: 33px; height: 33px; display: inline-grid; place-items: center; border-radius: 9px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--panel); color: var(--muted); transition: all .15s;
+  }
+  .icon-btn:hover { color: var(--text); border-color: #3b577a; background: #182740; }
+  .icon-btn svg { width: 16px; height: 16px; }
+  .icon-btn.spin svg { animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
 
-  .badge { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px; border: 1px solid; line-height: 18px; }
-  .badge.http { color: var(--accent); border-color: #155e75; background: #0c2a3a; }
-  .badge.tcp { color: var(--purple); border-color: #4c3d85; background: #1b1638; }
-  .badge.on { color: var(--ok); border-color: #1c5c46; background: #0c2a21; }
-  .badge.off { color: var(--muted); border-color: #33455e; background: #151f30; }
+  .content { flex: 1; width: 100%; max-width: 1520px; padding: 22px 28px 48px; }
+  .page { display: grid; gap: 18px; }
+  .page.hidden { display: none; }
 
-  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
-  .tok { color: #9ecbff; cursor: pointer; word-break: break-all; }
-  .muted { color: var(--muted); }
+  .stats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
+  .stat {
+    display: flex; align-items: flex-start; gap: 12px; min-width: 0; padding: 15px 15px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+  }
+  .stat-icon {
+    width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; flex: 0 0 auto;
+    background: #13243b; color: var(--accent);
+  }
+  .stat-icon svg { width: 17px; height: 17px; }
+  .stat-icon.green { background: rgba(52, 211, 153, .1); color: var(--ok); }
+  .stat-icon.purple { background: rgba(167, 139, 250, .1); color: var(--purple); }
+  .stat-icon.amber { background: rgba(251, 191, 36, .1); color: var(--amber); }
+  .stat .val { font-size: 21px; font-weight: 700; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .stat .label { font-size: 11.5px; color: var(--muted); margin-top: 4px; white-space: nowrap; }
+  @media (max-width: 1240px) { .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  @media (max-width: 620px) { .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
-  button, .btn {
+  .charts { display: grid; grid-template-columns: 1.25fr 1fr; gap: 16px; }
+  @media (max-width: 1020px) { .charts { grid-template-columns: 1fr; } }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 13px; overflow: hidden; }
+  .panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--line); }
+  .panel-head h2 { font-size: 14px; margin: 0; font-weight: 600; }
+  .panel-head .hint { color: var(--muted); font-size: 11.5px; margin-top: 3px; }
+  .panel-head .legend { padding-top: 4px; }
+  .chart-body { padding: 10px 14px 12px; }
+  .chart-wrap { position: relative; height: 190px; }
+  .chart-wrap canvas { width: 100%; height: 100%; display: block; }
+  .chart-empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 12px; pointer-events: none; }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 11.5px; color: var(--muted); }
+  .legend i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; vertical-align: middle; }
+  .legend .c1 i { background: #38bdf8; } .legend .c2 i { background: #34d399; }
+  .legend .c3 i { background: #a78bfa; } .legend .c4 i { background: #fbbf24; }
+
+  .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+  .page-head h2 { font-size: 15px; margin: 0; font-weight: 600; }
+  .page-head p { font-size: 12px; color: var(--muted); margin: 4px 0 0; }
+  .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  button {
     font: inherit; cursor: pointer; border-radius: 8px; border: 1px solid var(--line);
     background: var(--panel2); color: var(--text); padding: 6px 11px; font-size: 12px;
-    transition: background .15s, border-color .15s;
+    transition: background .15s, border-color .15s, color .15s;
   }
   button:hover { border-color: #3b577a; background: #1c2d47; }
-  button.primary { background: var(--accent2); border-color: var(--accent2); color: #061520; font-weight: 600; }
-  button.primary:hover { background: #38bdf8; }
+  button.primary { background: var(--accent2); border-color: var(--accent2); color: #04131f; font-weight: 600; }
+  button.primary:hover { background: var(--accent); }
   button.danger { color: var(--err); }
-  button.link { border: 0; background: none; color: var(--accent); padding: 2px 4px; }
-  .actions { display: flex; gap: 5px; flex-wrap: wrap; }
+  button.sm { padding: 3px 8px; font-size: 11.5px; border-radius: 6px; }
+  button.mini { padding: 1px 7px; font-size: 11px; border-radius: 6px; }
+  button:disabled { opacity: .42; cursor: not-allowed; }
+  button:disabled:hover { border-color: var(--line); background: var(--panel2); }
+
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.8px; }
+  th { text-align: left; font-size: 11.5px; color: var(--muted); font-weight: 500; padding: 10px 14px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td { padding: 11px 14px; border-bottom: 1px solid var(--line-soft); vertical-align: middle; }
+  tr:last-child td { border-bottom: 0; }
+  tbody tr:hover { background: #132036; }
+  .empty { padding: 30px 16px; text-align: center; color: var(--muted); font-size: 12.5px; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px;
+    font-size: 11px; border: 1px solid; line-height: 18px; white-space: nowrap;
+  }
+  .badge.http, .badge.accent { color: var(--accent); border-color: #155e75; background: #0c2a3a; }
+  .badge.tcp, .badge.purple { color: var(--purple); border-color: #4c3d85; background: #1b1638; }
+  .badge.on { color: var(--ok); border-color: #1c5c46; background: #0c2a21; }
+  .badge.off { color: var(--muted); border-color: #33455e; background: #151f30; }
+  .badge.warn { color: var(--warn); border-color: #6b521a; background: #2a2110; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+  .muted { color: var(--muted); }
+  .note { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .tok { color: #9ecbff; cursor: pointer; word-break: break-all; }
   .svc-list { display: grid; gap: 5px; }
   .svc-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
   .svc-row .sname { font-weight: 600; }
-  .svc-row .starget { color: var(--muted); font-size: 12px; }
-  .mini { padding: 1px 6px; font-size: 11px; border-radius: 6px; }
+  .svc-row .starget { color: var(--muted); font-size: 11.5px; }
+  .actions { display: flex; gap: 5px; flex-wrap: wrap; }
+  .user-cell { display: flex; align-items: center; gap: 9px; }
+  .user-cell .avatar { width: 29px; height: 29px; font-size: 11.5px; }
 
-  dialog { border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 14px; padding: 0; width: 440px; max-width: calc(100vw - 32px); }
-  dialog::backdrop { background: rgba(2, 8, 20, .72); }
-  .dlg-head { padding: 16px 20px; border-bottom: 1px solid var(--line); font-weight: 600; font-size: 16px; }
-  .dlg-body { padding: 18px 20px; display: grid; gap: 13px; }
-  .dlg-foot { padding: 14px 20px; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; gap: 8px; }
-  label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+  .notice {
+    display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: 10px;
+    border: 1px solid #1c4a63; background: rgba(14, 165, 233, .06); color: #a9c5dc;
+    font-size: 12.5px; line-height: 1.65;
+  }
+  .notice svg { width: 17px; height: 17px; flex: 0 0 auto; color: var(--accent); margin-top: 1px; }
+
+  .settings-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+  @media (max-width: 1020px) { .settings-grid { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 13px; overflow: hidden; }
+  .card-head { padding: 14px 18px; border-bottom: 1px solid var(--line); }
+  .card-head h2 { font-size: 14px; margin: 0; font-weight: 600; }
+  .card-head p { margin: 4px 0 0; font-size: 11.5px; color: var(--muted); }
+  .card-body { padding: 17px 18px; display: grid; gap: 13px; }
+  .kv-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .kv-item { padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: #0e182a; min-width: 0; }
+  .kv-item .k { font-size: 11px; color: var(--muted); }
+  .kv-item .v { font-size: 12.8px; font-weight: 600; margin-top: 3px; word-break: break-all; }
+  .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
   input, select, textarea {
     width: 100%; padding: 8px 10px; background: #0c1628; border: 1px solid var(--line);
     border-radius: 8px; color: var(--text); font: inherit; outline: none;
   }
-  input:focus, select:focus { border-color: var(--accent); }
-  .row2 { display: grid; grid-template-columns: 1fr 120px; gap: 10px; }
+  input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(56, 189, 248, .1); }
+  .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  @media (max-width: 560px) { .form-row { grid-template-columns: 1fr; } }
   .formerr { color: var(--err); font-size: 12px; min-height: 16px; }
-  .newtoken { background: #0c2a21; border: 1px dashed #1c5c46; border-radius: 10px; padding: 12px 14px; margin: 0 20px 16px; }
-  .newtoken .code { font-family: ui-monospace, Menlo, monospace; font-size: 13px; color: #86efac; word-break: break-all; margin: 6px 0; }
+  .form-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+  .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+  .switch-label .t { font-size: 13px; font-weight: 500; }
+  .switch-label .d { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+  .switch { position: relative; width: 40px; height: 22px; flex: 0 0 auto; }
+  .switch input { position: absolute; opacity: 0; width: 40px; height: 22px; margin: 0; cursor: pointer; z-index: 2; }
+  .switch span { position: absolute; inset: 0; border-radius: 999px; background: #26364f; border: 1px solid #33455e; transition: .18s; }
+  .switch span::after { content: ''; position: absolute; left: 3px; top: 3px; width: 14px; height: 14px; border-radius: 50%; background: #93a7c1; transition: .18s; }
+  .switch input:checked + span { background: rgba(14, 165, 233, .35); border-color: #0ea5e9; }
+  .switch input:checked + span::after { left: 21px; background: #e0f2fe; }
+  .settings-note { font-size: 11.5px; color: var(--muted); line-height: 1.7; }
+  code.inline {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px;
+    padding: 2px 6px; background: #0c1628; border: 1px solid var(--line); border-radius: 5px; color: #9ecbff;
+  }
 
-  #login { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(2,8,20,.85); z-index: 50; }
-  #login.show { display: flex; }
-  .loginbox { width: 380px; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 28px; }
-  .loginbox h1 { font-size: 19px; margin: 0 0 4px; }
-  .loginbox p { color: var(--muted); font-size: 12px; margin: 0 0 18px; }
+  dialog {
+    border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 14px;
+    padding: 0; width: 480px; max-width: calc(100vw - 28px); box-shadow: 0 28px 80px rgba(0, 0, 0, .55);
+  }
+  dialog::backdrop { background: rgba(2, 8, 20, .72); backdrop-filter: blur(2px); }
+  .dlg-head { padding: 16px 20px; border-bottom: 1px solid var(--line); font-weight: 600; font-size: 15px; }
+  .dlg-body { padding: 18px 20px; display: grid; gap: 13px; max-height: 70vh; overflow-y: auto; }
+  .dlg-foot { padding: 14px 20px; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; gap: 8px; }
+  .newtoken { background: #0c2a21; border: 1px dashed #1c5c46; border-radius: 10px; padding: 12px 14px; margin: 16px 20px; display: grid; gap: 8px; justify-items: start; }
+  .newtoken .code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; color: #86efac; word-break: break-all; line-height: 1.6; }
 
   #toast { position: fixed; right: 22px; bottom: 22px; display: grid; gap: 8px; z-index: 80; }
-  .toast { background: #1c2d47; border: 1px solid #3b577a; padding: 10px 14px; border-radius: 9px; font-size: 13px; max-width: 380px; box-shadow: 0 10px 30px rgba(0,0,0,.4); }
+  .toast {
+    background: #1c2d47; border: 1px solid #3b577a; padding: 10px 14px; border-radius: 9px;
+    font-size: 13px; max-width: 380px; box-shadow: 0 10px 30px rgba(0, 0, 0, .4);
+  }
   .toast.err { border-color: #7f2d2d; background: #2a1515; }
-  details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
-  .kv { display: flex; gap: 18px; color: var(--muted); font-size: 12px; }
-  .kv b { color: var(--text); font-weight: 600; }
+
+  @media (max-width: 860px) {
+    .app { flex-direction: column; }
+    .sidebar {
+      position: static; width: 100%; flex-direction: row; align-items: center; gap: 10px;
+      padding: 10px 12px; border-right: 0; border-bottom: 1px solid var(--line); overflow-x: auto;
+    }
+    .brand { padding: 0 6px 0 2px; flex: 0 0 auto; }
+    .brand-text .brand-sub { display: none; }
+    .logo { width: 31px; height: 31px; border-radius: 9px; }
+    .nav { display: flex; flex: 1; padding: 0; gap: 4px; align-items: center; overflow-x: auto; }
+    .nav-label { display: none; }
+    .nav-item { padding: 8px 10px; flex: 0 0 auto; font-size: 12.5px; box-shadow: none !important; }
+    .nav-item.active { box-shadow: inset 0 -2px 0 var(--accent) !important; border-radius: 8px 8px 4px 4px; }
+    .sidebar-foot { border-top: 0; padding: 0; flex: 0 0 auto; display: flex; align-items: center; }
+    .user-mini { display: none; }
+    .logout-btn { width: auto; padding: 7px 9px; font-size: 0; gap: 0; }
+    .main { margin-left: 0; }
+    .topbar { padding: 12px 16px; flex-wrap: wrap; }
+    .content { padding: 16px 16px 40px; }
+  }
+  @media (max-width: 560px) {
+    .topbar h1 { font-size: 17px; }
+    .page-sub { display: none; }
+    .top-actions { gap: 6px; }
+    .ver { display: none; }
+    .kv-list { grid-template-columns: 1fr; }
+  }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header>
-    <div class="brand">🌐 NAT Proxy <span class="sub">管理后台</span></div>
-    <div class="meta">
-      <span><span id="conn-dot" class="dot"></span><span id="conn-label">连接中…</span></span>
-      <span id="ver"></span>
-      <button id="btn-logout" class="link">退出登录</button>
-    </div>
-  </header>
+<div class="loading" id="loading">正在加载管理后台…</div>
 
-  <section class="stats">
-    <div class="stat"><div class="n ok" id="s-clients">0</div><div class="l">在线客户端</div></div>
-    <div class="stat"><div class="n accent" id="s-receivers">0</div><div class="l">在线接收端</div></div>
-    <div class="stat"><div class="n" id="s-streams">0</div><div class="l">活跃流</div></div>
-    <div class="stat"><div class="n" id="s-keys">0</div><div class="l">密钥（启用/总数）</div></div>
-    <div class="stat"><div class="n" id="s-up">0 B</div><div class="l">累计上行 ↑</div></div>
-    <div class="stat"><div class="n" id="s-down">0 B</div><div class="l">累计下行 ↓</div></div>
-  </section>
+<div class="app" id="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="9"></circle>
+          <path d="M3 12h18M12 3c2.7 2.5 4.2 5.6 4.2 9s-1.5 6.5-4.2 9c-2.7-2.5-4.2-5.6-4.2-9S9.3 5.5 12 3z"></path>
+        </svg>
+      </div>
+      <div class="brand-text">NAT Proxy<div class="brand-sub">管理后台</div></div>
+    </div>
 
-  <section class="panel">
-    <div class="panel-head">
-      <h2>密钥管理 <span class="hint">一个密钥可绑定多个内网服务（http / tcp 均可）；客户端用同一个 key 上线，接收端看到这些服务</span></h2>
-      <button class="primary" id="btn-new">＋ 新建密钥</button>
-    </div>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>状态</th><th>密钥名</th><th>密钥</th><th>服务（可多个）</th>
-            <th>流量 ↑/↓</th><th>最近在线</th><th style="width:260px">操作</th>
-          </tr>
-        </thead>
-        <tbody id="keys-body"><tr><td colspan="7" class="empty">加载中…</td></tr></tbody>
-      </table>
-    </div>
-  </section>
+    <nav class="nav" aria-label="主导航">
+      <div class="nav-label">控制台</div>
+      <a class="nav-item" data-route="dashboard" href="#/dashboard">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"></rect><rect x="14" y="3" width="7" height="5" rx="1.5"></rect><rect x="14" y="12" width="7" height="9" rx="1.5"></rect><rect x="3" y="16" width="7" height="5" rx="1.5"></rect></svg>
+        <span>首页</span>
+      </a>
+      <a class="nav-item admin-only" id="nav-users" data-route="users" href="#/users">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M22 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
+        <span>用户管理</span>
+      </a>
+      <a class="nav-item" data-route="keys" href="#/keys">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="3.5"></circle><path d="M10 13l8-8 3 3-8 8M15 8l2 2"></path></svg>
+        <span>密钥管理</span>
+      </a>
+      <a class="nav-item" data-route="settings" href="#/settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.56-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.56 1.03z"></path></svg>
+        <span>设置</span>
+      </a>
+    </nav>
 
-  <section class="panel">
-    <div class="panel-head"><h2>实时连接</h2></div>
-    <div class="table-wrap">
-      <table>
-        <thead><tr><th>类型</th><th>名称 / ID</th><th>来源地址</th><th>建立时间</th></tr></thead>
-        <tbody id="conns-body"></tbody>
-      </table>
+    <div class="sidebar-foot">
+      <div class="user-mini">
+        <div class="avatar" id="me-avatar">A</div>
+        <div>
+          <div class="uname" id="me-name">—</div>
+          <div class="urole" id="me-role">—</div>
+        </div>
+      </div>
+      <button type="button" class="logout-btn" id="btn-logout">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><path d="M16 17l5-5-5-5M21 12H9"></path></svg>
+        <span>退出登录</span>
+      </button>
     </div>
-  </section>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div>
+        <h1 id="page-title">首页</h1>
+        <div class="page-sub" id="page-sub">运行概览与实时连接</div>
+      </div>
+      <div class="top-actions">
+        <span class="status-pill"><span class="dot off" id="conn-dot"></span><span id="conn-label">连接中…</span></span>
+        <span class="ver" id="ver"></span>
+        <button type="button" class="icon-btn" id="btn-refresh" title="立即刷新" aria-label="立即刷新">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6M1 20v-6h6"></path><path d="M3.5 9a9 9 0 0 1 14.9-3.4L23 10M1 14l4.6 4.4A9 9 0 0 0 20.5 15"></path></svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="content">
+      <!-- 首页 -->
+      <section class="page" id="page-dashboard">
+        <div class="stats">
+          <div class="stat">
+            <div class="stat-icon green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M22 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg></div>
+            <div><div class="val" id="s-clients">0</div><div class="label">在线客户端</div></div>
+          </div>
+          <div class="stat">
+            <div class="stat-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"></rect><path d="M8 21h8M12 17v4"></path></svg></div>
+            <div><div class="val" id="s-receivers">0</div><div class="label">在线接收端</div></div>
+          </div>
+          <div class="stat">
+            <div class="stat-icon purple"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-7 4 14 3-7h4"></path></svg></div>
+            <div><div class="val" id="s-streams">0</div><div class="label">活跃流</div></div>
+          </div>
+          <div class="stat">
+            <div class="stat-icon amber"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="3.5"></circle><path d="M10 13l8-8 3 3-8 8M15 8l2 2"></path></svg></div>
+            <div><div class="val" id="s-keys">0 / 0</div><div class="label">密钥（启用 / 总数）</div></div>
+          </div>
+          <div class="stat">
+            <div class="stat-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"></path></svg></div>
+            <div><div class="val" id="s-up">0 B</div><div class="label">累计上行 ↑</div></div>
+          </div>
+          <div class="stat">
+            <div class="stat-icon green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M19 12l-7 7-7-7"></path></svg></div>
+            <div><div class="val" id="s-down">0 B</div><div class="label">累计下行 ↓</div></div>
+          </div>
+        </div>
+
+        <div class="charts">
+          <div class="panel">
+            <div class="panel-head">
+              <div><h2>流量速率</h2><div class="hint" id="chart-hint">最近 60 个采样点 · 每 2.5 秒自动更新</div></div>
+              <div class="legend"><span class="c1"><i></i>上行</span><span class="c2"><i></i>下行</span></div>
+            </div>
+            <div class="chart-body">
+              <div class="chart-wrap"><canvas id="chart-traffic"></canvas><div class="chart-empty" id="empty-traffic">正在采集数据…</div></div>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-head">
+              <div><h2>实时连接趋势</h2><div class="hint">客户端 / 接收端 / 活跃流</div></div>
+              <div class="legend"><span class="c1"><i></i>客户端</span><span class="c3"><i></i>接收端</span><span class="c4"><i></i>流</span></div>
+            </div>
+            <div class="chart-body">
+              <div class="chart-wrap"><canvas id="chart-conns"></canvas><div class="chart-empty" id="empty-conns">正在采集数据…</div></div>
+            </div>
+          </div>
+        </div>
+
+        <section class="panel">
+          <div class="panel-head"><div><h2>实时连接</h2><div class="hint">当前在线的客户端、接收端与正在中转的流</div></div></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>类型</th><th>名称 / ID</th><th>来源地址 / 目标</th><th>建立时间</th></tr></thead>
+              <tbody id="conns-body"></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <!-- 密钥管理 -->
+      <section class="page hidden" id="page-keys">
+        <div class="page-head">
+          <div><h2>客户端密钥</h2><p>一个密钥可绑定多个内网服务（http / tcp 均可）；客户端用同一个 key 上线，接收端看到这些服务。</p></div>
+          <button type="button" class="primary" id="btn-new">＋ 新建密钥</button>
+        </div>
+        <section class="panel">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>状态</th><th>密钥名</th><th class="admin-only">所属用户</th><th>密钥</th><th>服务（可多个）</th>
+                  <th>流量 ↑/↓</th><th>最近在线</th><th style="width:260px">操作</th>
+                </tr>
+              </thead>
+              <tbody id="keys-body"><tr><td colspan="8" class="empty">加载中…</td></tr></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <!-- 用户管理（管理员） -->
+      <section class="page hidden" id="page-users">
+        <div class="page-head">
+          <div><h2>用户账号</h2><p>多租户模式：每个用户只能管理自己的密钥；管理员可以查看和管理全部用户。</p></div>
+          <button type="button" class="primary" id="btn-new-user">＋ 新建用户</button>
+        </div>
+        <div class="notice">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4M12 8h.01"></path></svg>
+          <div>当前<strong>不开放注册</strong>：新账号只能由管理员在这里创建；用户密码可由管理员重置，停用用户会立即踢下线；删除用户会同时删除该用户名下的密钥与服务。</div>
+        </div>
+        <section class="panel">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>用户</th><th>角色</th><th>状态</th><th>密钥（启用/总数）</th><th>最近登录</th><th>创建时间</th><th style="width:230px">操作</th></tr>
+              </thead>
+              <tbody id="users-body"><tr><td colspan="7" class="empty">加载中…</td></tr></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <!-- 设置 -->
+      <section class="page hidden" id="page-settings">
+        <div class="settings-grid">
+          <div class="card">
+            <div class="card-head"><h2>账号信息</h2><p>当前登录账号与会话</p></div>
+            <div class="card-body">
+              <div class="kv-list">
+                <div class="kv-item"><div class="k">用户名</div><div class="v" id="set-username">—</div></div>
+                <div class="kv-item"><div class="k">角色</div><div class="v" id="set-role">—</div></div>
+                <div class="kv-item"><div class="k">登录方式</div><div class="v" id="set-auth">—</div></div>
+                <div class="kv-item"><div class="k">最近登录</div><div class="v" id="set-lastlogin">—</div></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>修改登录密码</h2><p>修改后该账号在其他设备上的会话会失效</p></div>
+            <div class="card-body">
+              <form id="password-form" novalidate>
+                <div class="card-body" style="padding:0;gap:12px">
+                  <div id="current-pw-field">
+                    <label for="set-current-pw">当前密码</label>
+                    <input id="set-current-pw" type="password" autocomplete="current-password" maxlength="128" placeholder="请输入当前密码">
+                  </div>
+                  <div class="form-row">
+                    <div>
+                      <label for="set-new-pw">新密码</label>
+                      <input id="set-new-pw" type="password" autocomplete="new-password" maxlength="128" placeholder="至少 8 位">
+                    </div>
+                    <div>
+                      <label for="set-confirm-pw">确认新密码</label>
+                      <input id="set-confirm-pw" type="password" autocomplete="new-password" maxlength="128" placeholder="再次输入新密码">
+                    </div>
+                  </div>
+                  <div class="formerr" id="set-pw-err"></div>
+                  <div class="form-actions"><button type="submit" class="primary" id="btn-save-pw">保存密码</button></div>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          <div class="card admin-only">
+            <div class="card-head"><h2>管理员密钥</h2><p>用于应急登录 / 脚本调用管理 API 的最高权限密钥</p></div>
+            <div class="card-body">
+              <form id="admin-token-form" novalidate>
+                <div style="display:grid;gap:10px">
+                  <div>
+                    <label for="new-admin-token">新的管理员密钥</label>
+                    <input id="new-admin-token" type="password" autocomplete="off" maxlength="200" placeholder="留空则自动生成随机密钥（至少 8 位）">
+                  </div>
+                  <div class="settings-note">重置后旧管理员密钥立即失效，其他管理员登录会话会被注销；新密钥会保存到数据目录的 <code class="inline">admin-token</code> 文件并优先于环境变量。</div>
+                  <div class="form-actions"><button type="submit" class="primary" id="btn-reset-admin-token">重置管理员密钥</button></div>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>自动更新</h2><p>管理后台数据的自动刷新设置</p></div>
+            <div class="card-body">
+              <div class="switch-row">
+                <div class="switch-label"><div class="t">自动刷新数据</div><div class="d">定时拉取概览统计、图表和实时连接</div></div>
+                <label class="switch"><input type="checkbox" id="auto-refresh"><span></span></label>
+              </div>
+              <div>
+                <label for="refresh-interval">刷新间隔</label>
+                <select id="refresh-interval">
+                  <option value="2500">2.5 秒</option>
+                  <option value="5000">5 秒</option>
+                  <option value="10000">10 秒</option>
+                  <option value="30000">30 秒</option>
+                </select>
+              </div>
+              <div class="settings-note">服务端镜像更新请在宿主机执行 <code class="inline">docker compose pull &amp;&amp; docker compose up -d</code>；本页不直接执行宿主机更新。</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>系统信息</h2><p>服务端运行状态</p></div>
+            <div class="card-body">
+              <div class="kv-list">
+                <div class="kv-item"><div class="k">服务端版本</div><div class="v" id="sys-version">—</div></div>
+                <div class="kv-item"><div class="k">运行时间</div><div class="v" id="sys-uptime">—</div></div>
+                <div class="kv-item"><div class="k">服务器时间</div><div class="v" id="sys-time">—</div></div>
+                <div class="kv-item"><div class="k">服务状态</div><div class="v" id="sys-status">—</div></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
 </div>
 
-<!-- 新建 / 编辑密钥（仅 key 本身的信息） -->
+<!-- 新建 / 编辑密钥 -->
 <dialog id="dlg-key">
   <form method="dialog" id="key-form">
     <div class="dlg-head" id="dlg-title">新建密钥</div>
     <div class="dlg-body">
       <input type="hidden" id="f-id">
       <div>
-        <label>密钥名（起个名字便于识别，可随意填）</label>
-        <input id="f-name" placeholder="例如：家里的电脑 / 办公网" required>
+        <label>密钥名（起个名字便于识别）</label>
+        <input id="f-name" placeholder="例如：家里的电脑 / 办公网" required maxlength="80">
+      </div>
+      <div id="owner-field">
+        <label>所属用户</label>
+        <select id="f-owner"></select>
       </div>
       <div>
         <label>备注（可选）</label>
-        <input id="f-note" placeholder="备注">
+        <input id="f-note" placeholder="备注" maxlength="200">
       </div>
       <div class="formerr" id="f-err"></div>
     </div>
@@ -174,7 +557,7 @@
   </form>
 </dialog>
 
-<!-- 添加 / 编辑一个服务（一个 key 可以挂多个） -->
+<!-- 添加 / 编辑服务 -->
 <dialog id="dlg-svc">
   <form method="dialog" id="svc-form">
     <div class="dlg-head" id="svc-title">添加服务</div>
@@ -183,9 +566,9 @@
       <input type="hidden" id="s-id">
       <div>
         <label>服务名（接收端里看到的名字，全局唯一）</label>
-        <input id="s-name" placeholder="例如：nas-web / home-ssh" required>
+        <input id="s-name" placeholder="例如：nas-web / home-ssh" required maxlength="80">
       </div>
-      <div class="row2">
+      <div class="form-row">
         <div>
           <label>协议</label>
           <select id="s-protocol">
@@ -204,7 +587,7 @@
       </div>
       <div>
         <label>备注（可选）</label>
-        <input id="s-note" placeholder="备注">
+        <input id="s-note" placeholder="备注" maxlength="200">
       </div>
       <div class="formerr" id="s-err"></div>
     </div>
@@ -217,170 +600,433 @@
 
 <!-- 新生成的密钥展示 -->
 <dialog id="dlg-token">
-  <div class="dlg-head">密钥已生成</div>
+  <div class="dlg-head" id="dlg-token-title">密钥已生成</div>
   <div class="newtoken">
     <div class="muted">把下面这串 key 填到内网客户端的 --key：</div>
     <div class="code" id="newtok-code"></div>
-    <button id="btn-copy-new">复制密钥</button>
+    <button type="button" id="btn-copy-new">复制密钥</button>
   </div>
-  <div class="dlg-foot"><button class="primary" id="btn-token-ok">我已保存，关闭</button></div>
+  <div class="dlg-foot"><button type="button" class="primary" id="btn-token-ok">我已保存，关闭</button></div>
 </dialog>
 
-<!-- 登录 -->
-<div id="login">
-  <div class="loginbox">
-    <h1>NAT Proxy 管理后台</h1>
-    <p>请输入服务端启动时打印的 admin token</p>
-    <label>Admin Token</label>
-    <input id="login-token" type="password" placeholder="adm_..." autocomplete="off">
-    <div class="formerr" id="login-err"></div>
-    <div style="display:flex;justify-content:flex-end;margin-top:10px">
-      <button class="primary" id="btn-login">进入</button>
+<!-- 新建用户 -->
+<dialog id="dlg-user">
+  <form method="dialog" id="user-form">
+    <div class="dlg-head">新建用户</div>
+    <div class="dlg-body">
+      <div>
+        <label>用户名</label>
+        <input id="u-username" placeholder="3-32 位字母、数字、_ . -" required maxlength="32" autocomplete="off">
+      </div>
+      <div>
+        <label>角色</label>
+        <select id="u-role">
+          <option value="user">普通用户（仅管理自己的密钥）</option>
+          <option value="admin">管理员（可管理用户和全部密钥）</option>
+        </select>
+      </div>
+      <div class="form-row">
+        <div>
+          <label>初始密码</label>
+          <input id="u-password" type="password" placeholder="至少 8 位" required autocomplete="new-password" maxlength="128">
+        </div>
+        <div>
+          <label>确认密码</label>
+          <input id="u-confirm" type="password" placeholder="再次输入密码" required autocomplete="new-password" maxlength="128">
+        </div>
+      </div>
+      <div>
+        <label>备注（可选）</label>
+        <input id="u-note" placeholder="例如：张三 / 测试账号" maxlength="200">
+      </div>
+      <div class="formerr" id="u-err"></div>
     </div>
+    <div class="dlg-foot">
+      <button type="button" id="user-cancel">取消</button>
+      <button type="submit" class="primary" id="btn-save-user">创建用户</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 重置用户密码 -->
+<dialog id="dlg-reset-pw">
+  <form method="dialog" id="reset-pw-form">
+    <div class="dlg-head" id="reset-user-title">重置密码</div>
+    <div class="dlg-body">
+      <input type="hidden" id="reset-user-id">
+      <div>
+        <label>新密码</label>
+        <input id="reset-pw" type="password" placeholder="至少 8 位" required autocomplete="new-password" maxlength="128">
+      </div>
+      <div>
+        <label>确认新密码</label>
+        <input id="reset-pw-confirm" type="password" placeholder="再次输入新密码" required autocomplete="new-password" maxlength="128">
+      </div>
+      <div class="formerr" id="reset-pw-err"></div>
+    </div>
+    <div class="dlg-foot">
+      <button type="button" id="reset-pw-cancel">取消</button>
+      <button type="submit" class="primary" id="btn-reset-pw">重置密码</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 新管理员密钥展示 -->
+<dialog id="dlg-admin-token">
+  <div class="dlg-head">管理员密钥已重置</div>
+  <div class="newtoken">
+    <div class="muted">请立即保存下面这串管理员密钥，关闭后将无法再次查看；旧密钥已失效。</div>
+    <div class="code" id="new-admin-token-code"></div>
+    <button type="button" id="btn-copy-admin-token">复制管理员密钥</button>
   </div>
-</div>
+  <div class="dlg-foot"><button type="button" class="primary" id="btn-admin-token-ok">我已保存，关闭</button></div>
+</dialog>
 
 <div id="toast"></div>
 
 <script>
 (function () {
   'use strict';
-  const $ = (s) => document.querySelector(s);
-  let token = localStorage.getItem('np_admin_token') || '';
-  let state = { overview: null, keys: [], conns: { clients: [], receivers: [], streams: [] } };
+  const TOKEN_KEY = 'np_session_token';
+  const $ = function (s) { return document.querySelector(s); };
+  const $$ = function (s) { return Array.prototype.slice.call(document.querySelectorAll(s)); };
+  let token = localStorage.getItem(TOKEN_KEY) || '';
+  let redirecting = false;
+  let pollMs = Number(localStorage.getItem('np_refresh_interval')) || 2500;
+  if ([2500, 5000, 10000, 30000].indexOf(pollMs) < 0) pollMs = 2500;
+  let autoRefresh = localStorage.getItem('np_auto_refresh') !== '0';
   let timer = null;
+  let refreshing = false;
+  let resizeTimer = null;
 
-  const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const fmtBytes = (n) => {
+  const state = {
+    me: null, authMethod: '', isAdmin: false, route: 'dashboard',
+    overview: null, keys: [], users: [], samples: [],
+    conns: { clients: [], receivers: [], streams: [] }
+  };
+
+  const esc = function (v) {
+    return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+    });
+  };
+  const initials = function (name) {
+    const s = String(name || '?').trim();
+    return (s.charAt(0) || '?').toUpperCase();
+  };
+  const fmtBytes = function (n) {
     n = Number(n || 0);
     if (n < 1024) return n + ' B';
     const u = ['KB', 'MB', 'GB', 'TB']; let i = -1;
     do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
     return n.toFixed(1) + ' ' + u[i];
   };
-  const fmtTime = (t) => {
+  const pad2 = function (x) { return String(x).padStart(2, '0'); };
+  const fmtTime = function (t) {
     if (!t) return '—';
     const d = new Date(t);
-    if (isNaN(d)) return '—';
-    const p = (x) => String(x).padStart(2, '0');
-    return `${d.getMonth() + 1}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+    if (isNaN(d) || d.getFullYear() < 2000) return '—';
+    return pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
   };
+  const fmtDateTime = function (t) {
+    if (!t) return '—';
+    const d = new Date(t);
+    if (isNaN(d) || d.getFullYear() < 2000) return '—';
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  };
+  const fmtClock = function (t) {
+    const d = new Date(t);
+    if (isNaN(d)) return '';
+    return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+  };
+  const fmtUptime = function (s) {
+    s = Math.max(0, Math.floor(s || 0));
+    const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+    if (d > 0) return d + ' 天 ' + h + ' 小时';
+    if (h > 0) return h + ' 小时 ' + m + ' 分';
+    if (m > 0) return m + ' 分 ' + (s % 60) + ' 秒';
+    return s + ' 秒';
+  };
+  const roleLabel = function (role) { return role === 'admin' ? '管理员' : '普通用户'; };
+  const authLabel = function (method) {
+    if (method === 'password') return '账号密码';
+    if (method === 'admin_token') return '管理员密钥';
+    return '—';
+  };
+
   function toast(msg, isErr) {
     const el = document.createElement('div');
     el.className = 'toast' + (isErr ? ' err' : '');
     el.textContent = msg;
     $('#toast').appendChild(el);
-    setTimeout(() => el.remove(), 3200);
+    setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 3400);
   }
+
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (e) {
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.style.position = 'fixed'; ta.style.left = '-9999px';
+      document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); } catch (e2) {}
+      document.body.removeChild(ta);
+    }
+  }
+
+  function redirectLogin() {
+    localStorage.removeItem(TOKEN_KEY);
+    token = '';
+    if (redirecting) return;
+    redirecting = true;
+    location.replace('login');
+  }
+
   async function api(path, opts) {
     opts = opts || {};
-    const headers = Object.assign({ 'X-Admin-Token': token }, opts.headers || {});
-    if (opts.body) headers['Content-Type'] = 'application/json';
-    const res = await fetch(path, Object.assign({}, opts, { headers }));
-    if (res.status === 401) { showLogin(); throw new Error('需要登录'); }
+    const headers = Object.assign({}, opts.headers || {});
+    if (token) headers['Authorization'] = 'Bearer ' + token;
+    let body;
+    if (opts.body !== undefined) {
+      body = JSON.stringify(opts.body);
+      headers['Content-Type'] = 'application/json';
+    }
+    const res = await fetch(path, { method: opts.method || 'GET', headers: headers, body: body });
+    if (res.status === 401) {
+      redirectLogin();
+      throw new Error('登录已失效');
+    }
     if (res.status === 204) return null;
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    const ct = res.headers.get('content-type') || '';
+    let data = null;
+    if (ct.indexOf('application/json') >= 0) {
+      data = await res.json().catch(function () { return {}; });
+    }
+    if (!res.ok) {
+      throw new Error((data && data.error) || ('HTTP ' + res.status));
+    }
     return data;
   }
 
-  function showLogin() {
-    $('#login').classList.add('show');
-    if (timer) { clearInterval(timer); timer = null; }
-    $('#conn-dot').classList.add('off');
-    $('#conn-label').textContent = '未登录';
+  // --- charts --------------------------------------------------------------
+  function niceMax(v) {
+    if (v <= 1) return 1;
+    const exp = Math.floor(Math.log10(v));
+    const base = Math.pow(10, exp);
+    const f = v / base;
+    let nf = 10;
+    if (f <= 1) nf = 1; else if (f <= 2) nf = 2; else if (f <= 5) nf = 5;
+    return nf * base;
   }
-  function hideLogin() { $('#login').classList.remove('show'); }
 
-  async function doLogin() {
-    const t = $('#login-token').value.trim();
-    if (!t) { $('#login-err').textContent = '请输入 token'; return; }
-    token = t;
-    try {
-      await api('/api/overview');
-      localStorage.setItem('np_admin_token', token);
-      $('#login-err').textContent = '';
-      hideLogin();
-      await refresh();
-      if (!timer) timer = setInterval(refresh, 2500);
-    } catch (e) {
-      $('#login-err').textContent = '登录失败：' + e.message;
-      token = localStorage.getItem('np_admin_token') || '';
+  function drawChart(canvasId, emptyId, series, opts) {
+    const canvas = document.getElementById(canvasId);
+    const empty = document.getElementById(emptyId);
+    if (!canvas) return;
+    const wrap = canvas.parentElement;
+    const rect = wrap.getBoundingClientRect();
+    if (rect.width < 10 || rect.height < 10) return;
+    const dpr = window.devicePixelRatio || 1;
+    const w = rect.width, h = rect.height;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
     }
-  }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const times = opts.times || [];
+    const n = times.length;
+    let maxRaw = 0;
+    series.forEach(function (s) {
+      (s.points || []).forEach(function (v) { if (v > maxRaw) maxRaw = v; });
+    });
+    let max;
+    if (opts.integer) max = Math.max(4, Math.ceil(Math.max(1, maxRaw) / 4) * 4);
+    else max = niceMax(maxRaw || 1);
 
-  async function refresh() {
-    try {
-      const [ov, ks, cn] = await Promise.all([
-        api('/api/overview'), api('/api/keys'), api('/api/connections')
-      ]);
-      state.overview = ov; state.keys = ks.keys || []; state.conns = cn;
-      $('#conn-dot').classList.remove('off');
-      $('#conn-label').textContent = '已连接 · 运行 ' + fmtUptime(ov.uptime_seconds);
-      renderAll();
-    } catch (e) {
-      $('#conn-dot').classList.add('off');
-      $('#conn-label').textContent = '连接中断';
+    const L = 52, R = 12, T = 14, B = 24;
+    const plotW = w - L - R, plotH = h - T - B;
+    ctx.font = '10px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.textBaseline = 'middle';
+
+    for (let i = 0; i <= 4; i++) {
+      const y = T + plotH * (i / 4);
+      ctx.beginPath();
+      ctx.strokeStyle = i === 4 ? '#263650' : '#1b2a40';
+      ctx.setLineDash(i === 4 ? [] : [3, 3]);
+      ctx.lineWidth = 1;
+      ctx.moveTo(L, y); ctx.lineTo(w - R, y); ctx.stroke();
+      ctx.setLineDash([]);
+      const val = max * (1 - i / 4);
+      ctx.fillStyle = '#6f84a1';
+      ctx.textAlign = 'right';
+      ctx.fillText(opts.format ? opts.format(val) : String(Math.round(val)), L - 8, y);
     }
-  }
-  function fmtUptime(s) {
-    s = Math.max(0, Math.floor(s || 0));
-    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
-    if (h > 0) return h + ' 小时 ' + m + ' 分';
-    if (m > 0) return m + ' 分 ' + (s % 60) + ' 秒';
-    return s + ' 秒';
+
+    if (n > 0) {
+      const idxs = n === 1 ? [0] : [0, Math.floor((n - 1) / 2), n - 1];
+      const seen = {};
+      ctx.fillStyle = '#6f84a1';
+      ctx.textBaseline = 'top';
+      idxs.forEach(function (idx, k) {
+        if (seen[idx]) return; seen[idx] = true;
+        const x = n === 1 ? L : L + (idx / (n - 1)) * plotW;
+        ctx.textAlign = k === 0 ? 'left' : (k === 2 ? 'right' : 'center');
+        ctx.fillText(fmtClock(times[idx]), x, h - B + 8);
+      });
+    }
+
+    if (n < 2) {
+      if (empty) empty.textContent = '正在采集数据…';
+      return;
+    }
+    if (maxRaw <= 0) {
+      if (empty) empty.textContent = opts.emptyText || '暂无数据';
+    } else if (empty) {
+      empty.textContent = '';
+    }
+
+    series.forEach(function (s) {
+      const pts = (s.points || []).map(function (v, i) {
+        const len = s.points.length;
+        const x = len === 1 ? L : L + (i / (len - 1)) * plotW;
+        return { x: x, y: T + (1 - v / max) * plotH };
+      });
+      if (!pts.length) return;
+      if (s.fill && pts.length > 1) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, T + plotH);
+        pts.forEach(function (p) { ctx.lineTo(p.x, p.y); });
+        ctx.lineTo(pts[pts.length - 1].x, T + plotH);
+        ctx.closePath();
+        ctx.fillStyle = s.fill;
+        ctx.fill();
+        ctx.restore();
+      }
+      if (pts.length === 1) {
+        ctx.beginPath();
+        ctx.fillStyle = s.color;
+        ctx.arc(pts[0].x, pts[0].y, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+        return;
+      }
+      ctx.beginPath();
+      ctx.lineWidth = 2;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = s.color;
+      pts.forEach(function (p, i) { if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y); });
+      ctx.stroke();
+    });
   }
 
-  function renderAll() { renderStats(); renderKeys(); renderConns(); }
+  function renderCharts() {
+    if (state.route !== 'dashboard') return;
+    const hint = $('#chart-hint');
+    if (hint) {
+      hint.textContent = '最近 60 个采样点 · ' + (autoRefresh ? ('每 ' + (pollMs / 1000) + ' 秒自动更新') : '自动更新已关闭');
+    }
+    const samples = state.samples;
+    const n = samples.length;
+    const times = samples.map(function (s) { return s.t; });
+    const up = [], down = [], rateTimes = [];
+    for (let i = 1; i < n; i++) {
+      const dt = Math.max(0.001, (samples[i].t - samples[i - 1].t) / 1000);
+      up.push(Math.max(0, (samples[i].up - samples[i - 1].up) / dt));
+      down.push(Math.max(0, (samples[i].down - samples[i - 1].down) / dt));
+      rateTimes.push(samples[i].t);
+    }
+    drawChart('chart-traffic', 'empty-traffic', [
+      { color: '#38bdf8', fill: 'rgba(56,189,248,.11)', points: up },
+      { color: '#34d399', fill: 'rgba(52,211,153,.09)', points: down }
+    ], {
+      times: rateTimes,
+      format: function (v) { return fmtBytes(v) + '/s'; },
+      emptyText: '暂无流量'
+    });
+    drawChart('chart-conns', 'empty-conns', [
+      { color: '#38bdf8', points: samples.map(function (s) { return s.clients; }) },
+      { color: '#a78bfa', points: samples.map(function (s) { return s.receivers; }) },
+      { color: '#fbbf24', points: samples.map(function (s) { return s.streams; }) }
+    ], {
+      times: times,
+      format: function (v) { return String(Math.round(v)); },
+      integer: true,
+      emptyText: '暂无连接'
+    });
+  }
 
+  function addSample(o) {
+    state.samples.push({
+      t: Date.now(),
+      up: Number(o.bytes_up || 0),
+      down: Number(o.bytes_down || 0),
+      clients: Number(o.clients_online || 0),
+      receivers: Number(o.receivers_online || 0),
+      streams: Number(o.active_streams || 0)
+    });
+    if (state.samples.length > 60) state.samples.shift();
+  }
+
+  // --- renderers -----------------------------------------------------------
   function renderStats() {
     const o = state.overview;
+    if (!o) return;
     $('#s-clients').textContent = o.clients_online;
     $('#s-receivers').textContent = o.receivers_online;
     $('#s-streams').textContent = o.active_streams;
     $('#s-keys').textContent = o.keys_enabled + ' / ' + o.keys_total;
     $('#s-up').textContent = fmtBytes(o.bytes_up);
     $('#s-down').textContent = fmtBytes(o.bytes_down);
-    $('#ver').textContent = 'v' + o.version;
+  }
+
+  async function loadUsers() {
+    if (!state.isAdmin) return;
+    const res = await api('/api/users');
+    state.users = res.users || [];
   }
 
   function renderKeys() {
     const body = $('#keys-body');
     if (!state.keys.length) {
-      body.innerHTML = '<tr><td colspan="7" class="empty">还没有密钥，点击右上角「＋ 新建密钥」创建第一个</td></tr>';
+      body.innerHTML = '<tr><td colspan="8" class="empty">还没有密钥，点击右上角「＋ 新建密钥」创建第一个</td></tr>';
       return;
     }
-    body.innerHTML = state.keys.map((k) => {
+    body.innerHTML = state.keys.map(function (k) {
       const online = k.online
         ? '<span class="badge on">● 在线</span>'
         : '<span class="badge off">○ 离线</span>';
-      const tok = esc(k.token);
-      const svcs = (k.services || []).map((s) =>
-        '<div class="svc-row">' +
+      const streams = k.active_streams > 0 ? '<div class="note">' + esc(k.active_streams) + ' 条活跃流</div>' : '';
+      const svcs = (k.services || []).map(function (s) {
+        return '<div class="svc-row">' +
           '<span class="badge ' + esc(s.protocol) + '">' + esc(s.protocol) + '</span>' +
           '<span class="sname">' + esc(s.name) + '</span>' +
           '<span class="starget mono">→ ' + esc(s.target_host) + ':' + esc(s.target_port) + '</span>' +
           (s.note ? '<span class="muted">' + esc(s.note) + '</span>' : '') +
-          '<button class="mini" data-act="svc-edit" data-id="' + esc(k.id) + '" data-sid="' + esc(s.id) + '">编辑</button>' +
-          '<button class="mini danger" data-act="svc-del" data-id="' + esc(k.id) + '" data-sid="' + esc(s.id) + '">删</button>' +
-        '</div>'
-      ).join('');
+          '<button type="button" class="mini" data-act="svc-edit" data-id="' + esc(k.id) + '" data-sid="' + esc(s.id) + '">编辑</button>' +
+          '<button type="button" class="mini danger" data-act="svc-del" data-id="' + esc(k.id) + '" data-sid="' + esc(s.id) + '">删</button>' +
+        '</div>';
+      }).join('');
       const svcCell = (svcs ? '<div class="svc-list">' + svcs + '</div>' : '<span class="muted">暂无服务</span>') +
-        '<div style="margin-top:5px"><button class="mini" data-act="svc-add" data-id="' + esc(k.id) + '">＋ 添加服务</button></div>';
+        '<div style="margin-top:5px"><button type="button" class="mini" data-act="svc-add" data-id="' + esc(k.id) + '">＋ 添加服务</button></div>';
       const ops = [
-        '<button data-act="copy" data-id="' + esc(k.id) + '">复制密钥</button>',
-        '<button data-act="edit" data-id="' + esc(k.id) + '">改密钥</button>',
-        '<button data-act="rotate" data-id="' + esc(k.id) + '">轮换</button>',
-        '<button data-act="toggle" data-id="' + esc(k.id) + '">' + (k.enabled ? '停用' : '启用') + '</button>',
-        '<button data-act="del" data-id="' + esc(k.id) + '" class="danger">删除</button>'
+        '<button type="button" class="mini" data-act="copy" data-id="' + esc(k.id) + '">复制密钥</button>',
+        '<button type="button" class="mini" data-act="edit" data-id="' + esc(k.id) + '">编辑</button>',
+        '<button type="button" class="mini" data-act="rotate" data-id="' + esc(k.id) + '">轮换</button>',
+        '<button type="button" class="mini" data-act="toggle" data-id="' + esc(k.id) + '">' + (k.enabled ? '停用' : '启用') + '</button>',
+        '<button type="button" class="mini danger" data-act="del" data-id="' + esc(k.id) + '">删除</button>'
       ].join('');
+      const tok = esc(k.token);
       return '<tr>' +
-        '<td>' + online + '</td>' +
-        '<td><b>' + esc(k.name) + '</b>' + (k.note ? '<div class="muted" style="font-size:11px">' + esc(k.note) + '</div>' : '') + '</td>' +
+        '<td>' + online + streams + '</td>' +
+        '<td><b>' + esc(k.name) + '</b>' + (k.note ? '<div class="note">' + esc(k.note) + '</div>' : '') + '</td>' +
+        '<td class="admin-only"><span class="muted">' + esc(k.owner_name || '—') + '</span></td>' +
         '<td><span class="mono tok" data-act="copy" data-id="' + esc(k.id) + '" title="点击复制">' + tok.slice(0, 16) + '…</span></td>' +
         '<td>' + svcCell + '</td>' +
         '<td class="mono">' + fmtBytes(k.bytes_up) + ' / ' + fmtBytes(k.bytes_down) + '</td>' +
-        '<td class="muted">' + (k.last_seen && k.last_seen !== '0001-01-01T00:00:00Z' ? fmtTime(k.last_seen) : '—') + '</td>' +
+        '<td class="muted">' + fmtTime(k.last_seen) + '</td>' +
         '<td><div class="actions">' + ops + '</div></td>' +
         '</tr>';
     }).join('');
@@ -389,67 +1035,273 @@
   function renderConns() {
     const body = $('#conns-body');
     const rows = [];
-    (state.conns.clients || []).forEach((c) => {
-      rows.push('<tr><td><span class="badge on">客户端</span></td><td>' + esc(c.name) + ' <span class="muted mono">' + esc(c.key_id) + '</span></td><td class="mono">' + esc(c.remote_addr) + '</td><td class="muted">' + fmtTime(c.connected_at) + '</td></tr>');
+    (state.conns.clients || []).forEach(function (c) {
+      rows.push('<tr><td><span class="badge on">客户端</span></td><td>' + esc(c.name) +
+        ' <span class="muted mono">' + esc(c.key_id) + '</span></td><td class="mono">' + esc(c.remote_addr) +
+        '</td><td class="muted">' + fmtTime(c.connected_at) + '</td></tr>');
     });
-    (state.conns.receivers || []).forEach((r) => {
-      rows.push('<tr><td><span class="badge http">接收端</span></td><td class="mono">' + esc(r.id) + '</td><td class="mono">' + esc(r.remote_addr) + '</td><td class="muted">' + fmtTime(r.connected_at) + '</td></tr>');
+    (state.conns.receivers || []).forEach(function (r) {
+      rows.push('<tr><td><span class="badge accent">接收端</span></td><td class="mono">' + esc(r.id) +
+        '</td><td class="mono">' + esc(r.remote_addr) + '</td><td class="muted">' + fmtTime(r.connected_at) + '</td></tr>');
     });
-    (state.conns.streams || []).forEach((s) => {
-      rows.push('<tr><td><span class="badge tcp">流</span></td><td>' + esc(s.service) + ' <span class="muted mono">' + esc(s.id) + '</span></td><td class="mono">' + esc(s.target) + '</td><td class="muted">' + fmtTime(s.created_at) + '</td></tr>');
+    (state.conns.streams || []).forEach(function (s) {
+      const name = esc(s.service) + (s.key_name ? ' <span class="muted">(' + esc(s.key_name) + ')</span>' : '');
+      rows.push('<tr><td><span class="badge tcp">流</span></td><td>' + name +
+        ' <span class="muted mono">' + esc(s.id) + '</span></td><td class="mono">' + esc(s.target) +
+        '</td><td class="muted">' + fmtTime(s.created_at) + '</td></tr>');
     });
     body.innerHTML = rows.length ? rows.join('') : '<tr><td colspan="4" class="empty">暂无在线连接</td></tr>';
   }
 
-  // --- key / service dialogs ----------------------------------------------
-  const dlg = $('#dlg-key');
-  const sdlg = $('#dlg-svc');
-  function openCreate() {
+  function renderUsers() {
+    if (!state.isAdmin) return;
+    const body = $('#users-body');
+    if (!state.users.length) {
+      body.innerHTML = '<tr><td colspan="7" class="empty">还没有用户</td></tr>';
+      return;
+    }
+    body.innerHTML = state.users.map(function (u) {
+      const isSelf = !!(state.me && u.id === state.me.id);
+      const roleBadge = u.role === 'admin'
+        ? '<span class="badge accent">管理员</span>'
+        : '<span class="badge off">普通用户</span>';
+      const statusBadge = u.enabled
+        ? '<span class="badge on">● 启用</span>'
+        : '<span class="badge off">○ 停用</span>';
+      const badges = (u.builtin ? ' <span class="badge warn">内置</span>' : '') +
+        (isSelf ? ' <span class="badge accent">当前</span>' : '');
+      const locked = u.builtin || isSelf;
+      const toggleTitle = locked ? (u.builtin ? '内置管理员不能停用' : '不能停用当前账号') : '';
+      const ops = [
+        '<button type="button" class="mini" data-act="reset-pw" data-id="' + esc(u.id) + '">重置密码</button>',
+        '<button type="button" class="mini" data-act="toggle" data-id="' + esc(u.id) + '"' +
+          (locked ? ' disabled title="' + esc(toggleTitle) + '"' : '') + '>' + (u.enabled ? '停用' : '启用') + '</button>',
+        '<button type="button" class="mini danger" data-act="del" data-id="' + esc(u.id) + '"' +
+          (locked ? ' disabled title="' + esc(toggleTitle) + '"' : '') + '>删除</button>'
+      ].join('');
+      return '<tr>' +
+        '<td><div class="user-cell"><div class="avatar">' + esc(initials(u.username)) + '</div><div><div><b>' +
+          esc(u.username) + '</b>' + badges + '</div>' + (u.note ? '<div class="note">' + esc(u.note) + '</div>' : '') +
+        '</div></div></td>' +
+        '<td>' + roleBadge + '</td>' +
+        '<td>' + statusBadge + '</td>' +
+        '<td class="mono">' + esc(u.keys_enabled) + ' / ' + esc(u.keys_total) + '</td>' +
+        '<td class="muted">' + fmtTime(u.last_login_at) + '</td>' +
+        '<td class="muted">' + fmtDateTime(u.created_at) + '</td>' +
+        '<td><div class="actions">' + ops + '</div></td>' +
+        '</tr>';
+    }).join('');
+  }
+
+  function renderSettingsInfo() {
+    if (!state.me) return;
+    const me = state.me;
+    $('#set-username').textContent = me.username;
+    $('#set-role').textContent = roleLabel(me.role);
+    $('#set-auth').textContent = authLabel(state.authMethod);
+    $('#set-lastlogin').textContent = fmtDateTime(me.last_login_at);
+    const curField = $('#current-pw-field');
+    if (curField) curField.classList.toggle('hidden', !me.has_password);
+    const o = state.overview;
+    if (o) {
+      $('#sys-version').textContent = 'v' + o.version;
+      $('#sys-uptime').textContent = fmtUptime(o.uptime_seconds);
+      $('#sys-time').textContent = fmtDateTime(o.server_time);
+      $('#sys-status').textContent = '运行正常';
+    }
+  }
+
+  function setOnline(ok, ov) {
+    const dot = $('#conn-dot');
+    const label = $('#conn-label');
+    if (dot) dot.classList.toggle('off', !ok);
+    if (ok && ov) {
+      if (label) label.textContent = '已连接 · 运行 ' + fmtUptime(ov.uptime_seconds);
+      if ($('#ver')) $('#ver').textContent = 'v' + ov.version;
+    } else {
+      if (label) label.textContent = '连接中断';
+    }
+  }
+
+  async function refresh(manual) {
+    if (!token || refreshing) return;
+    refreshing = true;
+    const btn = $('#btn-refresh');
+    if (btn && manual) btn.classList.add('spin');
+    try {
+      const pair = await Promise.all([
+        api('/api/overview'),
+        api('/api/keys'),
+        api('/api/connections')
+      ]);
+      const ov = pair[0], ks = pair[1], cn = pair[2];
+      state.overview = ov;
+      state.keys = (ks && ks.keys) || [];
+      state.conns = {
+        clients: (cn && cn.clients) || [],
+        receivers: (cn && cn.receivers) || [],
+        streams: (cn && cn.streams) || []
+      };
+      addSample(ov);
+      if (state.isAdmin && (state.route === 'users' || $('#dlg-key').open)) {
+        await loadUsers();
+      }
+      setOnline(true, ov);
+      renderStats();
+      renderCharts();
+      renderKeys();
+      renderConns();
+      renderUsers();
+      renderSettingsInfo();
+    } catch (e) {
+      if (token) {
+        setOnline(false);
+        if (manual && e.message !== '登录已失效') toast(e.message, true);
+      }
+    } finally {
+      refreshing = false;
+      if (btn) btn.classList.remove('spin');
+    }
+  }
+
+  // --- routing / role ------------------------------------------------------
+  const ROUTES = {
+    dashboard: { title: '首页', sub: '运行概览、流量趋势与实时连接' },
+    users: { title: '用户管理', sub: '多租户账号与访问控制（仅管理员）' },
+    keys: { title: '密钥管理', sub: '管理客户端密钥与内网服务' },
+    settings: { title: '设置', sub: '账号安全、管理员密钥与自动更新' }
+  };
+
+  function parseRoute() {
+    let r = location.hash.replace(/^#\/?/, '');
+    if (!ROUTES[r]) r = 'dashboard';
+    if (r === 'users' && !state.isAdmin) r = 'dashboard';
+    return r;
+  }
+
+  function applyRoute() {
+    const r = parseRoute();
+    if (location.hash !== '#/' + r) history.replaceState(null, '', '#/' + r);
+    state.route = r;
+    $$('.nav-item').forEach(function (a) {
+      a.classList.toggle('active', a.getAttribute('data-route') === r);
+    });
+    $('#page-title').textContent = ROUTES[r].title;
+    $('#page-sub').textContent = ROUTES[r].sub;
+    $$('.page').forEach(function (sec) {
+      sec.classList.toggle('hidden', sec.id !== 'page-' + r);
+    });
+    if (r === 'users' && state.isAdmin) {
+      loadUsers().then(function () { renderUsers(); }).catch(function (e) {
+        if (e.message !== '登录已失效') toast(e.message, true);
+      });
+    }
+    if (r === 'dashboard') {
+      requestAnimationFrame(function () { renderCharts(); });
+    }
+  }
+
+  function applyRole() {
+    document.body.classList.toggle('role-admin', state.isAdmin);
+    document.body.classList.toggle('role-user', !state.isAdmin);
+    if ($('#me-name')) $('#me-name').textContent = state.me.username;
+    if ($('#me-role')) $('#me-role').textContent = roleLabel(state.me.role);
+    if ($('#me-avatar')) $('#me-avatar').textContent = initials(state.me.username);
+  }
+
+  function restartTimer() {
+    if (timer) { clearInterval(timer); timer = null; }
+    if (autoRefresh && token) {
+      timer = setInterval(function () { refresh(false); }, pollMs);
+    }
+  }
+
+  // --- key dialogs ---------------------------------------------------------
+  const dlgKey = $('#dlg-key');
+  const dlgSvc = $('#dlg-svc');
+
+  function renderOwnerOptions(selected) {
+    const sel = $('#f-owner');
+    sel.innerHTML = state.users.map(function (u) {
+      return '<option value="' + esc(u.id) + '"' + (u.id === selected ? ' selected' : '') + '>' +
+        esc(u.username) + (u.role === 'admin' ? '（管理员）' : '') + (u.enabled ? '' : '（已停用）') + '</option>';
+    }).join('');
+  }
+
+  async function openCreate() {
+    if (state.isAdmin) {
+      try { await loadUsers(); } catch (e) { toast(e.message, true); return; }
+      renderOwnerOptions(state.me.id);
+    }
     $('#dlg-title').textContent = '新建密钥';
     $('#f-id').value = ''; $('#f-name').value = ''; $('#f-note').value = ''; $('#f-err').textContent = '';
-    dlg.showModal();
+    $('#owner-field').classList.toggle('hidden', !state.isAdmin);
+    dlgKey.showModal();
+    $('#f-name').focus();
   }
+
   function openEdit(id) {
-    const k = state.keys.find((x) => x.id === id); if (!k) return;
+    const k = state.keys.find(function (x) { return x.id === id; });
+    if (!k) return;
     $('#dlg-title').textContent = '编辑密钥';
     $('#f-id').value = k.id; $('#f-name').value = k.name; $('#f-note').value = k.note || '';
     $('#f-err').textContent = '';
-    dlg.showModal();
+    $('#owner-field').classList.add('hidden');
+    dlgKey.showModal();
   }
-  document.getElementById('key-form').addEventListener('submit', async (ev) => {
+
+  function showNewToken(title, tok) {
+    $('#dlg-token-title').textContent = title;
+    $('#newtok-code').textContent = tok;
+    $('#dlg-token').showModal();
+  }
+
+  $('#key-form').addEventListener('submit', async function (ev) {
     ev.preventDefault();
     const id = $('#f-id').value;
     const payload = { name: $('#f-name').value.trim(), note: $('#f-note').value.trim() };
+    if (!id && state.isAdmin) {
+      const owner = $('#f-owner').value;
+      if (owner) payload.owner_id = owner;
+    }
     try {
       let res;
-      if (id) res = await api('/api/keys/' + encodeURIComponent(id), { method: 'PATCH', body: JSON.stringify(payload) });
-      else res = await api('/api/keys', { method: 'POST', body: JSON.stringify(payload) });
-      dlg.close(); await refresh();
-      if (!id && res.key) { $('#newtok-code').textContent = res.key.token; $('#dlg-token').showModal(); toast('密钥已创建，接着点该行的「＋ 添加服务」'); }
-      else toast('已保存');
+      if (id) res = await api('/api/keys/' + encodeURIComponent(id), { method: 'PATCH', body: payload });
+      else res = await api('/api/keys', { method: 'POST', body: payload });
+      dlgKey.close();
+      await refresh();
+      if (!id && res && res.key) {
+        showNewToken('密钥已生成', res.key.token);
+        toast('密钥已创建，接着点该行的「＋ 添加服务」');
+      } else {
+        toast('已保存');
+      }
     } catch (e) { $('#f-err').textContent = e.message; }
   });
 
   function findService(keyId, svcId) {
-    const k = state.keys.find((x) => x.id === keyId) || {};
-    return { k, s: (k.services || []).find((x) => x.id === svcId) };
+    const k = state.keys.find(function (x) { return x.id === keyId; }) || {};
+    return (k.services || []).find(function (x) { return x.id === svcId; });
   }
+
   function openSvcAdd(keyId) {
     $('#svc-title').textContent = '添加服务';
     $('#s-key-id').value = keyId; $('#s-id').value = ''; $('#s-name').value = '';
     $('#s-protocol').value = 'http'; $('#s-host').value = ''; $('#s-port').value = ''; $('#s-note').value = '';
     $('#s-err').textContent = '';
-    sdlg.showModal();
+    dlgSvc.showModal();
   }
+
   function openSvcEdit(keyId, svcId) {
-    const { s } = findService(keyId, svcId); if (!s) return;
+    const s = findService(keyId, svcId); if (!s) return;
     $('#svc-title').textContent = '编辑服务';
     $('#s-key-id').value = keyId; $('#s-id').value = s.id; $('#s-name').value = s.name;
     $('#s-protocol').value = s.protocol; $('#s-host').value = s.target_host; $('#s-port').value = s.target_port;
     $('#s-note').value = s.note || ''; $('#s-err').textContent = '';
-    sdlg.showModal();
+    dlgSvc.showModal();
   }
-  document.getElementById('svc-form').addEventListener('submit', async (ev) => {
+
+  $('#svc-form').addEventListener('submit', async function (ev) {
     ev.preventDefault();
     const keyId = $('#s-key-id').value, sid = $('#s-id').value;
     const payload = {
@@ -458,39 +1310,42 @@
       note: $('#s-note').value.trim()
     };
     try {
-      if (sid) await api('/api/keys/' + encodeURIComponent(keyId) + '/services/' + encodeURIComponent(sid), { method: 'PATCH', body: JSON.stringify(payload) });
-      else await api('/api/keys/' + encodeURIComponent(keyId) + '/services', { method: 'POST', body: JSON.stringify(payload) });
-      sdlg.close(); await refresh(); toast(sid ? '服务已保存' : '服务已添加');
+      if (sid) await api('/api/keys/' + encodeURIComponent(keyId) + '/services/' + encodeURIComponent(sid), { method: 'PATCH', body: payload });
+      else await api('/api/keys/' + encodeURIComponent(keyId) + '/services', { method: 'POST', body: payload });
+      dlgSvc.close();
+      await refresh();
+      toast(sid ? '服务已保存' : '服务已添加');
     } catch (e) { $('#s-err').textContent = e.message; }
   });
+
   $('#btn-new').addEventListener('click', openCreate);
-  $('#btn-cancel').addEventListener('click', () => dlg.close());
-  $('#svc-cancel').addEventListener('click', () => sdlg.close());
-  $('#btn-token-ok').addEventListener('click', () => $('#dlg-token').close());
-  $('#btn-copy-new').addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText($('#newtok-code').textContent); toast('已复制'); } catch (e) {}
+  $('#btn-cancel').addEventListener('click', function () { dlgKey.close(); });
+  $('#svc-cancel').addEventListener('click', function () { dlgSvc.close(); });
+  $('#btn-token-ok').addEventListener('click', function () { $('#dlg-token').close(); });
+  $('#btn-copy-new').addEventListener('click', async function () {
+    try { await copyText($('#newtok-code').textContent); toast('已复制'); } catch (e) {}
   });
 
-  // --- row actions --------------------------------------------------------
-  $('#keys-body').addEventListener('click', async (ev) => {
+  $('#keys-body').addEventListener('click', async function (ev) {
     const el = ev.target.closest('[data-act]');
     if (!el) return;
     const id = el.getAttribute('data-id');
     const sid = el.getAttribute('data-sid');
     const act = el.getAttribute('data-act');
-    const k = state.keys.find((x) => x.id === id);
+    const k = state.keys.find(function (x) { return x.id === id; });
     if (!k) return;
     try {
       if (act === 'copy') {
-        await navigator.clipboard.writeText(k.token); toast('密钥已复制');
+        await copyText(k.token); toast('密钥已复制');
       } else if (act === 'edit') {
         openEdit(id);
       } else if (act === 'rotate') {
         if (!confirm('轮换后旧密钥立即失效，客户端需要换新 key。继续？')) return;
         const r = await api('/api/keys/' + encodeURIComponent(id) + '/rotate', { method: 'POST' });
-        toast('已轮换：' + r.key.token.slice(0, 16) + '…'); await refresh();
+        await refresh();
+        showNewToken('密钥已轮换', r.key.token);
       } else if (act === 'toggle') {
-        await api('/api/keys/' + encodeURIComponent(id), { method: 'PATCH', body: JSON.stringify({ enabled: !k.enabled }) });
+        await api('/api/keys/' + encodeURIComponent(id), { method: 'PATCH', body: { enabled: !k.enabled } });
         await refresh();
       } else if (act === 'del') {
         if (!confirm('删除密钥「' + k.name + '」？该密钥下的全部服务都会失效，客户端会立刻掉线。')) return;
@@ -501,7 +1356,7 @@
       } else if (act === 'svc-edit') {
         openSvcEdit(id, sid);
       } else if (act === 'svc-del') {
-        const s = (k.services || []).find((x) => x.id === sid);
+        const s = findService(id, sid);
         if (!confirm('删除服务「' + (s ? s.name : sid) + '」？')) return;
         await api('/api/keys/' + encodeURIComponent(id) + '/services/' + encodeURIComponent(sid), { method: 'DELETE' });
         toast('已删除服务'); await refresh();
@@ -509,15 +1364,191 @@
     } catch (e) { toast(e.message, true); }
   });
 
-  // --- login --------------------------------------------------------------
-  $('#btn-login').addEventListener('click', doLogin);
-  $('#login-token').addEventListener('keydown', (e) => { if (e.key === 'Enter') doLogin(); });
-  $('#btn-logout').addEventListener('click', () => { localStorage.removeItem('np_admin_token'); token = ''; showLogin(); });
+  // --- user dialogs / actions ---------------------------------------------
+  $('#btn-new-user').addEventListener('click', function () {
+    $('#user-form').reset();
+    $('#u-err').textContent = '';
+    $('#dlg-user').showModal();
+    $('#u-username').focus();
+  });
+  $('#user-cancel').addEventListener('click', function () { $('#dlg-user').close(); });
 
-  // boot
-  if (token) {
-    api('/api/overview').then(() => { hideLogin(); refresh(); timer = setInterval(refresh, 2500); }).catch(() => showLogin());
-  } else { showLogin(); }
+  $('#user-form').addEventListener('submit', async function (ev) {
+    ev.preventDefault();
+    const username = $('#u-username').value.trim();
+    const password = $('#u-password').value;
+    const confirmPw = $('#u-confirm').value;
+    const err = $('#u-err');
+    err.textContent = '';
+    if (password.length < 8) { err.textContent = '密码至少 8 位'; return; }
+    if (password !== confirmPw) { err.textContent = '两次输入的密码不一致'; return; }
+    const btn = $('#btn-save-user');
+    btn.disabled = true;
+    try {
+      await api('/api/users', { method: 'POST', body: {
+        username: username, password: password, role: $('#u-role').value, note: $('#u-note').value.trim()
+      }});
+      $('#dlg-user').close();
+      await loadUsers(); renderUsers();
+      toast('用户已创建');
+    } catch (e) {
+      err.textContent = e.message;
+    } finally { btn.disabled = false; }
+  });
+
+  $('#reset-pw-cancel').addEventListener('click', function () { $('#dlg-reset-pw').close(); });
+  $('#reset-pw-form').addEventListener('submit', async function (ev) {
+    ev.preventDefault();
+    const id = $('#reset-user-id').value;
+    const pw = $('#reset-pw').value;
+    const confirmPw = $('#reset-pw-confirm').value;
+    const err = $('#reset-pw-err');
+    err.textContent = '';
+    if (pw.length < 8) { err.textContent = '密码至少 8 位'; return; }
+    if (pw !== confirmPw) { err.textContent = '两次输入的密码不一致'; return; }
+    if (id === state.me.id && !confirm('重置当前账号密码后需要重新登录，继续？')) return;
+    try {
+      await api('/api/users/' + encodeURIComponent(id) + '/password', { method: 'POST', body: { password: pw } });
+      $('#dlg-reset-pw').close();
+      if (id === state.me.id) {
+        toast('密码已重置，请重新登录');
+        setTimeout(function () { redirectLogin(); }, 600);
+        return;
+      }
+      await loadUsers(); renderUsers();
+      toast('密码已重置，该用户的其他会话已注销');
+    } catch (e) { err.textContent = e.message; }
+  });
+
+  $('#users-body').addEventListener('click', async function (ev) {
+    const el = ev.target.closest('[data-act]');
+    if (!el || el.disabled) return;
+    const id = el.getAttribute('data-id');
+    const act = el.getAttribute('data-act');
+    const u = state.users.find(function (x) { return x.id === id; });
+    if (!u) return;
+    try {
+      if (act === 'reset-pw') {
+        $('#reset-user-title').textContent = '重置「' + u.username + '」的密码';
+        $('#reset-user-id').value = u.id;
+        $('#reset-pw').value = ''; $('#reset-pw-confirm').value = ''; $('#reset-pw-err').textContent = '';
+        $('#dlg-reset-pw').showModal();
+        $('#reset-pw').focus();
+      } else if (act === 'toggle') {
+        if (u.enabled && !confirm('停用用户「' + u.username + '」？该用户会立即下线，且无法登录。')) return;
+        await api('/api/users/' + encodeURIComponent(id), { method: 'PATCH', body: { enabled: !u.enabled } });
+        await loadUsers(); await refresh();
+        toast(u.enabled ? '用户已停用' : '用户已启用');
+      } else if (act === 'del') {
+        if (!confirm('删除用户「' + u.username + '」？其名下 ' + u.keys_total + ' 个密钥及全部服务会一并删除，客户端会立即掉线。')) return;
+        await api('/api/users/' + encodeURIComponent(id), { method: 'DELETE' });
+        await loadUsers(); await refresh();
+        toast('用户已删除');
+      }
+    } catch (e) { toast(e.message, true); }
+  });
+
+  // --- settings ------------------------------------------------------------
+  $('#password-form').addEventListener('submit', async function (ev) {
+    ev.preventDefault();
+    const err = $('#set-pw-err');
+    err.textContent = '';
+    const cur = $('#set-current-pw').value;
+    const nw = $('#set-new-pw').value;
+    const cf = $('#set-confirm-pw').value;
+    if (state.me.has_password && !cur) { err.textContent = '请输入当前密码'; return; }
+    if (nw.length < 8) { err.textContent = '新密码至少 8 位'; return; }
+    if (nw !== cf) { err.textContent = '两次输入的新密码不一致'; return; }
+    const btn = $('#btn-save-pw');
+    btn.disabled = true;
+    try {
+      const res = await api('/api/me/password', { method: 'POST', body: { current_password: cur, new_password: nw } });
+      if (res && res.user) state.me = res.user;
+      $('#password-form').reset();
+      renderSettingsInfo();
+      toast('密码已更新');
+    } catch (e) { err.textContent = e.message; }
+    finally { btn.disabled = false; }
+  });
+
+  $('#admin-token-form').addEventListener('submit', async function (ev) {
+    ev.preventDefault();
+    const value = $('#new-admin-token').value.trim();
+    if (!value && !confirm('将自动生成一个新的随机管理员密钥，旧管理员密钥立即失效。继续？')) return;
+    if (value && !confirm('重置后旧管理员密钥立即失效，其他管理员会话会被注销。继续？')) return;
+    const btn = $('#btn-reset-admin-token');
+    btn.disabled = true;
+    try {
+      const res = await api('/api/settings/admin-token', { method: 'POST', body: { token: value } });
+      $('#new-admin-token').value = '';
+      $('#new-admin-token-code').textContent = res.token;
+      $('#dlg-admin-token').showModal();
+      toast('管理员密钥已重置');
+    } catch (e) { toast(e.message, true); }
+    finally { btn.disabled = false; }
+  });
+  $('#btn-admin-token-ok').addEventListener('click', function () { $('#dlg-admin-token').close(); });
+  $('#btn-copy-admin-token').addEventListener('click', async function () {
+    try { await copyText($('#new-admin-token-code').textContent); toast('已复制'); } catch (e) {}
+  });
+
+  function initPrefs() {
+    $('#auto-refresh').checked = autoRefresh;
+    $('#refresh-interval').value = String(pollMs);
+    $('#auto-refresh').addEventListener('change', function (ev) {
+      autoRefresh = ev.target.checked;
+      localStorage.setItem('np_auto_refresh', autoRefresh ? '1' : '0');
+      restartTimer();
+      if (autoRefresh) refresh(true);
+      renderCharts();
+    });
+    $('#refresh-interval').addEventListener('change', function (ev) {
+      pollMs = Number(ev.target.value) || 2500;
+      localStorage.setItem('np_refresh_interval', String(pollMs));
+      restartTimer();
+      renderCharts();
+    });
+  }
+
+  $('#btn-refresh').addEventListener('click', function () { refresh(true); });
+  $('#btn-logout').addEventListener('click', async function () {
+    try { await api('/api/auth/logout', { method: 'POST' }); } catch (e) {}
+    localStorage.removeItem(TOKEN_KEY);
+    token = '';
+    location.replace('login');
+  });
+
+  window.addEventListener('resize', function () {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(function () {
+      if (state.route === 'dashboard') renderCharts();
+    }, 100);
+  });
+
+  async function init() {
+    if (!token) { redirectLogin(); return; }
+    try {
+      const me = await api('/api/me');
+      state.me = me.user;
+      state.authMethod = me.auth_method || '';
+      state.isAdmin = !!me.is_admin;
+    } catch (e) {
+      if (token) {
+        const loading = $('#loading');
+        if (loading) loading.textContent = '无法连接服务端：' + e.message;
+      }
+      return;
+    }
+    applyRole();
+    initPrefs();
+    document.body.classList.add('ready');
+    window.addEventListener('hashchange', applyRoute);
+    applyRoute();
+    await refresh();
+    restartTimer();
+  }
+
+  init();
 })();
 </script>
 </body>

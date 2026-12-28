@@ -45,6 +45,7 @@ type Key struct {
 	ID        string     `json:"id"`
 	Name      string     `json:"name"`
 	Token     string     `json:"token"`
+	OwnerID   string     `json:"owner_id,omitempty"` // owning user (multi-tenant)
 	Enabled   bool       `json:"enabled"`
 	Note      string     `json:"note,omitempty"`
 	Services  []*Service `json:"services"`
@@ -142,7 +143,7 @@ func (s *Store) load(b []byte) error {
 }
 
 func (s *Store) saveLocked() error {
-	f := storeFile{Version: 1, Keys: s.keys}
+	f := storeFile{Version: 2, Keys: s.keys}
 	b, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		return err
@@ -161,6 +162,19 @@ func (s *Store) List() []*Key {
 	out := make([]*Key, 0, len(s.keys))
 	for _, k := range s.keys {
 		out = append(out, k.clone())
+	}
+	return out
+}
+
+// ListByOwner returns copies of the keys owned by one user.
+func (s *Store) ListByOwner(ownerID string) []*Key {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]*Key, 0)
+	for _, k := range s.keys {
+		if k.OwnerID == ownerID {
+			out = append(out, k.clone())
+		}
 	}
 	return out
 }
@@ -221,9 +235,9 @@ func (s *Store) serviceNameTakenLocked(name, exceptServiceID string) bool {
 	return false
 }
 
-func (s *Store) keyNameTakenLocked(name, exceptKeyID string) bool {
+func (s *Store) keyNameTakenLocked(name, ownerID, exceptKeyID string) bool {
 	for _, k := range s.keys {
-		if k.ID != exceptKeyID && strings.EqualFold(k.Name, name) {
+		if k.ID != exceptKeyID && k.OwnerID == ownerID && strings.EqualFold(k.Name, name) {
 			return true
 		}
 	}
@@ -232,7 +246,7 @@ func (s *Store) keyNameTakenLocked(name, exceptKeyID string) bool {
 
 // CreateKey adds a new (empty) key with a fresh id and token. Add services
 // with AddService afterwards.
-func (s *Store) CreateKey(name, note string) (*Key, error) {
+func (s *Store) CreateKey(name, note, ownerID string) (*Key, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	name = strings.TrimSpace(name)
@@ -240,12 +254,12 @@ func (s *Store) CreateKey(name, note string) (*Key, error) {
 	if name == "" {
 		name = "key-" + strings.TrimPrefix(id, "k_")
 	}
-	if s.keyNameTakenLocked(name, "") {
+	if s.keyNameTakenLocked(name, ownerID, "") {
 		return nil, fmt.Errorf("密钥名已存在: %s", name)
 	}
 	now := time.Now()
 	k := &Key{
-		ID: id, Name: name, Token: wire.RandomToken("npk_"), Enabled: true, Note: strings.TrimSpace(note),
+		ID: id, Name: name, Token: wire.RandomToken("npk_"), OwnerID: ownerID, Enabled: true, Note: strings.TrimSpace(note),
 		Services: []*Service{}, CreatedAt: now, UpdatedAt: now,
 	}
 	s.keys = append(s.keys, k)
@@ -254,6 +268,24 @@ func (s *Store) CreateKey(name, note string) (*Key, error) {
 		return nil, err
 	}
 	return k.clone(), nil
+}
+
+// AssignOwnerlessKeys assigns legacy keys (without owner_id) to ownerID.
+// It returns the number of keys that were migrated.
+func (s *Store) AssignOwnerlessKeys(ownerID string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, k := range s.keys {
+		if k.OwnerID == "" {
+			k.OwnerID = ownerID
+			n++
+		}
+	}
+	if n == 0 {
+		return 0, nil
+	}
+	return n, s.saveLocked()
 }
 
 // Update mutates the key with the given id through fn and persists it.
@@ -291,6 +323,27 @@ func (s *Store) Delete(id string) bool {
 		}
 	}
 	return false
+}
+
+// DeleteByOwner removes all keys owned by ownerID and returns their ids.
+func (s *Store) DeleteByOwner(ownerID string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var ids []string
+	kept := s.keys[:0]
+	for _, k := range s.keys {
+		if k.OwnerID == ownerID {
+			ids = append(ids, k.ID)
+			continue
+		}
+		kept = append(kept, k)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	s.keys = kept
+	_ = s.saveLocked()
+	return ids
 }
 
 // AddService appends a service to a key. Service names are globally unique.

@@ -1,7 +1,7 @@
 package server
 
 import (
-	"crypto/subtle"
+	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -17,11 +17,19 @@ import (
 //go:embed admin.html
 var adminHTML []byte
 
+//go:embed login.html
+var loginHTML []byte
+
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": wire.Version})
 	})
+	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
+	mux.HandleFunc("POST /api/auth/logout", s.auth(s.handleLogout))
+	mux.HandleFunc("GET /api/me", s.auth(s.handleMe))
+	mux.HandleFunc("POST /api/me/password", s.auth(s.handleChangeOwnPassword))
+	mux.HandleFunc("POST /api/settings/admin-token", s.auth(s.handleSetAdminToken))
 	mux.HandleFunc("GET /api/overview", s.auth(s.handleOverview))
 	mux.HandleFunc("GET /api/keys", s.auth(s.handleListKeys))
 	mux.HandleFunc("POST /api/keys", s.auth(s.handleCreateKey))
@@ -32,18 +40,31 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("PATCH /api/keys/{id}/services/{sid}", s.auth(s.handlePatchService))
 	mux.HandleFunc("DELETE /api/keys/{id}/services/{sid}", s.auth(s.handleDeleteService))
 	mux.HandleFunc("GET /api/connections", s.auth(s.handleConnections))
+	mux.HandleFunc("GET /api/users", s.auth(s.handleListUsers))
+	mux.HandleFunc("POST /api/users", s.auth(s.handleCreateUser))
+	mux.HandleFunc("PATCH /api/users/{id}", s.auth(s.handlePatchUser))
+	mux.HandleFunc("DELETE /api/users/{id}", s.auth(s.handleDeleteUser))
+	mux.HandleFunc("POST /api/users/{id}/password", s.auth(s.handleResetUserPassword))
 	// WebSocket upgrade tunnel: lets clients/receivers use an HTTPS reverse
 	// proxy in front of the admin listener when the raw control port is blocked.
 	mux.HandleFunc("GET /tunnel", s.handleTunnelUpgrade)
+	mux.HandleFunc("GET /login", func(w http.ResponseWriter, r *http.Request) {
+		servePage(w, loginHTML)
+	})
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write(adminHTML)
+		servePage(w, adminHTML)
 	})
 	mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	return mux
+}
+
+func servePage(w http.ResponseWriter, body []byte) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write(body)
 }
 
 func (s *Server) handleTunnelUpgrade(w http.ResponseWriter, r *http.Request) {
@@ -57,17 +78,13 @@ func (s *Server) handleTunnelUpgrade(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) auth(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		tok := r.Header.Get("X-Admin-Token")
-		if tok == "" {
-			if a := r.Header.Get("Authorization"); strings.HasPrefix(a, "Bearer ") {
-				tok = strings.TrimSpace(a[len("Bearer "):])
-			}
-		}
-		if subtle.ConstantTimeCompare([]byte(tok), []byte(s.adminToken)) != 1 {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized: 需要正确的 admin token"})
+		id, ok := s.authenticate(r)
+		if !ok {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized: 请先登录"})
 			return
 		}
-		h(w, r)
+		ctx := context.WithValue(r.Context(), identityKey{}, id)
+		h(w, r.WithContext(ctx))
 	}
 }
 
@@ -87,6 +104,7 @@ func writeErr(w http.ResponseWriter, code int, msg string) {
 type keyView struct {
 	*Key
 	Online        bool   `json:"online"`
+	OwnerName     string `json:"owner_name,omitempty"`
 	RemoteAddr    string `json:"remote_addr,omitempty"`
 	ConnectedAt   string `json:"connected_at,omitempty"`
 	ActiveStreams int    `json:"active_streams"`
@@ -94,6 +112,9 @@ type keyView struct {
 
 func (s *Server) viewKey(k *Key) keyView {
 	v := keyView{Key: k}
+	if u, ok := s.users.Get(k.OwnerID); ok {
+		v.OwnerName = u.Username
+	}
 	s.mu.Lock()
 	if cc := s.clients[k.ID]; cc != nil {
 		v.Online = true
@@ -109,10 +130,23 @@ func (s *Server) viewKey(k *Key) keyView {
 	return v
 }
 
+// keyForRequest returns the key only if the current identity may manage it.
+func (s *Server) keyForRequest(r *http.Request, keyID string) (*Key, bool) {
+	k, ok := s.store.Get(keyID)
+	if !ok || !canAccessKey(identityFrom(r), k) {
+		return nil, false
+	}
+	return k, true
+}
+
 func (s *Server) handleListKeys(w http.ResponseWriter, r *http.Request) {
+	id := identityFrom(r)
 	keys := s.store.List()
 	views := make([]keyView, 0, len(keys))
 	for _, k := range keys {
+		if !canAccessKey(id, k) {
+			continue
+		}
 		views = append(views, s.viewKey(k))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"keys": views})
@@ -121,6 +155,7 @@ func (s *Server) handleListKeys(w http.ResponseWriter, r *http.Request) {
 type createKeyRequest struct {
 	Name     string         `json:"name"`
 	Note     string         `json:"note"`
+	OwnerID  string         `json:"owner_id"`
 	Enabled  *bool          `json:"enabled"`
 	Services []serviceInput `json:"services"`
 }
@@ -215,12 +250,25 @@ func cleanServiceInput(in serviceInput) (name, protocol, host string, port int, 
 }
 
 func (s *Server) handleCreateKey(w http.ResponseWriter, r *http.Request) {
+	id := identityFrom(r)
 	var req createKeyRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "请求体不是合法的 JSON")
 		return
 	}
-	key, err := s.store.CreateKey(req.Name, req.Note)
+	ownerID := id.User.ID
+	if req.OwnerID != "" && req.OwnerID != ownerID {
+		if !id.User.IsAdmin() {
+			writeErr(w, http.StatusForbidden, "只能为自己创建密钥")
+			return
+		}
+		if _, ok := s.users.Get(req.OwnerID); !ok {
+			writeErr(w, http.StatusBadRequest, "所属用户不存在")
+			return
+		}
+		ownerID = req.OwnerID
+	}
+	key, err := s.store.CreateKey(req.Name, req.Note, ownerID)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -250,8 +298,10 @@ func (s *Server) handleCreateKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePatchKey(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if _, ok := s.store.Get(id); !ok {
+	ident := identityFrom(r)
+	keyID := r.PathValue("id")
+	key, ok := s.store.Get(keyID)
+	if !ok || !canAccessKey(ident, key) {
 		writeErr(w, http.StatusNotFound, "密钥不存在")
 		return
 	}
@@ -270,14 +320,14 @@ func (s *Server) handlePatchKey(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, other := range s.store.List() {
-			if other.ID != id && strings.EqualFold(other.Name, n) {
+			if other.ID != keyID && other.OwnerID == key.OwnerID && strings.EqualFold(other.Name, n) {
 				writeErr(w, http.StatusBadRequest, "密钥名已存在: "+n)
 				return
 			}
 		}
 	}
 
-	key, err := s.store.Update(id, func(k *Key) error {
+	key, err := s.store.Update(keyID, func(k *Key) error {
 		if req.Name != nil {
 			k.Name = strings.TrimSpace(*req.Name)
 		}
@@ -294,14 +344,14 @@ func (s *Server) handlePatchKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Enabled != nil && !*req.Enabled {
-		s.kickKey(id)
+		s.kickKey(keyID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"key": s.viewKey(key)})
 }
 
 func (s *Server) handleCreateService(w http.ResponseWriter, r *http.Request) {
 	keyID := r.PathValue("id")
-	if _, ok := s.store.Get(keyID); !ok {
+	if _, ok := s.keyForRequest(r, keyID); !ok {
 		writeErr(w, http.StatusNotFound, "密钥不存在")
 		return
 	}
@@ -326,7 +376,7 @@ func (s *Server) handleCreateService(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePatchService(w http.ResponseWriter, r *http.Request) {
 	keyID := r.PathValue("id")
 	svcID := r.PathValue("sid")
-	if _, ok := s.store.Get(keyID); !ok {
+	if _, ok := s.keyForRequest(r, keyID); !ok {
 		writeErr(w, http.StatusNotFound, "密钥不存在")
 		return
 	}
@@ -377,7 +427,7 @@ func (s *Server) handlePatchService(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteService(w http.ResponseWriter, r *http.Request) {
 	keyID := r.PathValue("id")
 	svcID := r.PathValue("sid")
-	key, ok := s.store.Get(keyID)
+	key, ok := s.keyForRequest(r, keyID)
 	if !ok {
 		writeErr(w, http.StatusNotFound, "密钥不存在")
 		return
@@ -412,18 +462,26 @@ func (s *Server) handleDeleteService(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteKey(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if !s.store.Delete(id) {
+	keyID := r.PathValue("id")
+	if _, ok := s.keyForRequest(r, keyID); !ok {
 		writeErr(w, http.StatusNotFound, "密钥不存在")
 		return
 	}
-	s.kickKey(id)
+	if !s.store.Delete(keyID) {
+		writeErr(w, http.StatusNotFound, "密钥不存在")
+		return
+	}
+	s.kickKey(keyID)
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleRotateKey(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	key, err := s.store.Update(id, func(k *Key) error {
+	keyID := r.PathValue("id")
+	if _, ok := s.keyForRequest(r, keyID); !ok {
+		writeErr(w, http.StatusNotFound, "密钥不存在")
+		return
+	}
+	key, err := s.store.Update(keyID, func(k *Key) error {
 		k.Token = wire.RandomToken("npk_")
 		return nil
 	})
@@ -431,7 +489,7 @@ func (s *Server) handleRotateKey(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "密钥不存在")
 		return
 	}
-	s.kickKey(id) // force the old-token client to re-auth with the new token
+	s.kickKey(keyID) // force the old-token client to re-auth with the new token
 	writeJSON(w, http.StatusOK, map[string]any{"key": s.viewKey(key)})
 }
 
@@ -470,7 +528,17 @@ type overviewResponse struct {
 }
 
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
-	keys := s.store.List()
+	ident := identityFrom(r)
+	isAdmin := ident.User.IsAdmin()
+	allKeys := s.store.List()
+	keys := make([]*Key, 0, len(allKeys))
+	owned := make(map[string]bool)
+	for _, k := range allKeys {
+		if isAdmin || k.OwnerID == ident.User.ID {
+			keys = append(keys, k)
+			owned[k.ID] = true
+		}
+	}
 	enabled := 0
 	for _, k := range keys {
 		if k.Enabled {
@@ -479,7 +547,27 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	active, pending := 0, 0
+	clientsOnline := 0
+	bytesUp, bytesDown := s.upBytes.Load(), s.downBytes.Load()
+	if isAdmin {
+		clientsOnline = len(s.clients)
+	} else {
+		bytesUp, bytesDown = 0, 0
+		// A key's own traffic counters are persisted and tenant-scoped.
+		for _, k := range keys {
+			bytesUp += k.BytesUp
+			bytesDown += k.BytesDown
+		}
+		for keyID := range s.clients {
+			if owned[keyID] {
+				clientsOnline++
+			}
+		}
+	}
 	for _, st := range s.streams {
+		if !isAdmin && !owned[st.keyID] {
+			continue
+		}
 		if st.started {
 			active++
 		} else {
@@ -493,12 +581,12 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		UptimeSeconds:   int64(time.Since(s.started).Seconds()),
 		KeysTotal:       len(keys),
 		KeysEnabled:     enabled,
-		ClientsOnline:   len(s.clients),
+		ClientsOnline:   clientsOnline,
 		ReceiversOnline: len(s.receivers),
 		ActiveStreams:   active,
 		PendingStreams:  pending,
-		BytesUp:         s.upBytes.Load(),
-		BytesDown:       s.downBytes.Load(),
+		BytesUp:         bytesUp,
+		BytesDown:       bytesDown,
 	}
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, resp)
@@ -520,6 +608,8 @@ type receiverInfo struct {
 
 type streamInfo struct {
 	ID        string    `json:"id"`
+	KeyID     string    `json:"key_id,omitempty"`
+	KeyName   string    `json:"key_name,omitempty"`
 	Service   string    `json:"service"`
 	Protocol  string    `json:"protocol"`
 	Target    string    `json:"target"`
@@ -528,22 +618,43 @@ type streamInfo struct {
 }
 
 func (s *Server) handleConnections(w http.ResponseWriter, r *http.Request) {
+	ident := identityFrom(r)
+	isAdmin := ident.User.IsAdmin()
+	allKeys := s.store.List()
+	keyByID := make(map[string]*Key, len(allKeys))
+	for _, k := range allKeys {
+		keyByID[k.ID] = k
+	}
 	s.mu.Lock()
 	clients := make([]clientInfo, 0, len(s.clients))
 	for _, cc := range s.clients {
+		k := keyByID[cc.keyID]
+		if !isAdmin && (k == nil || k.OwnerID != ident.User.ID) {
+			continue
+		}
 		clients = append(clients, clientInfo{
 			KeyID: cc.keyID, Name: cc.name, RemoteAddr: cc.remote,
 			ConnectedAt: cc.connectedAt, LastSeen: cc.lastSeen.Load(),
 		})
 	}
 	receivers := make([]receiverInfo, 0, len(s.receivers))
-	for _, rc := range s.receivers {
-		receivers = append(receivers, receiverInfo{ID: rc.id, RemoteAddr: rc.remote, ConnectedAt: rc.connectedAt})
+	if isAdmin {
+		for _, rc := range s.receivers {
+			receivers = append(receivers, receiverInfo{ID: rc.id, RemoteAddr: rc.remote, ConnectedAt: rc.connectedAt})
+		}
 	}
 	streams := make([]streamInfo, 0, len(s.streams))
 	for _, st := range s.streams {
+		k := keyByID[st.keyID]
+		if !isAdmin && (k == nil || k.OwnerID != ident.User.ID) {
+			continue
+		}
+		keyName := ""
+		if k != nil {
+			keyName = k.Name
+		}
 		streams = append(streams, streamInfo{
-			ID: st.id, Service: st.service, Protocol: st.protocol,
+			ID: st.id, KeyID: st.keyID, KeyName: keyName, Service: st.service, Protocol: st.protocol,
 			Target: st.target, Started: st.started, CreatedAt: st.createdAt,
 		})
 	}

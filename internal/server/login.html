@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 · NAT Proxy 管理后台</title>
+<style>
+  :root {
+    --bg: #0b1220; --panel: #111a2b; --panel2: #16233a; --line: #23324c;
+    --text: #e2e8f0; --muted: #8ea3bf; --accent: #38bdf8; --accent2: #0ea5e9;
+    --ok: #34d399; --warn: #fbbf24; --err: #f87171;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px;
+    background:
+      radial-gradient(900px 500px at 15% -10%, rgba(22, 35, 58, .95) 0%, rgba(11, 18, 32, 0) 60%),
+      radial-gradient(700px 420px at 110% 110%, rgba(14, 116, 144, .18) 0%, rgba(11, 18, 32, 0) 60%),
+      var(--bg);
+    color: var(--text);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  .shell { width: 100%; max-width: 420px; }
+  .brand { display: flex; align-items: center; justify-content: center; gap: 12px; margin-bottom: 24px; }
+  .logo {
+    width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center;
+    background: linear-gradient(135deg, #0ea5e9, #6366f1); color: #fff;
+    box-shadow: 0 10px 28px rgba(14, 165, 233, .25);
+  }
+  .brand-name { font-size: 20px; font-weight: 700; letter-spacing: .3px; }
+  .brand-name small { display: block; font-size: 12px; font-weight: 400; color: var(--muted); margin-top: 1px; }
+  .card {
+    background: rgba(17, 26, 43, .92); border: 1px solid var(--line); border-radius: 18px;
+    padding: 28px; box-shadow: 0 24px 60px rgba(2, 8, 23, .45);
+    backdrop-filter: blur(8px);
+  }
+  .card h1 { font-size: 18px; margin: 0 0 4px; }
+  .card .lead { color: var(--muted); font-size: 12px; margin: 0; }
+  .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; margin: 20px 0 18px; background: #0c1628; border: 1px solid var(--line); border-radius: 10px; }
+  .tab {
+    border: 0; border-radius: 7px; background: transparent; color: var(--muted);
+    padding: 8px 10px; font: inherit; font-size: 13px; cursor: pointer; transition: background .15s, color .15s;
+  }
+  .tab:hover { color: var(--text); }
+  .tab.active { background: var(--panel2); color: var(--text); box-shadow: inset 0 0 0 1px rgba(56, 189, 248, .18); font-weight: 600; }
+  .fields { display: grid; gap: 14px; }
+  .fields.hidden { display: none; }
+  .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  input {
+    width: 100%; height: 42px; padding: 0 12px; border-radius: 9px; border: 1px solid var(--line);
+    background: #0c1628; color: var(--text); font: inherit; outline: none; transition: border-color .15s, box-shadow .15s;
+  }
+  input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(56, 189, 248, .12); }
+  .pw { position: relative; }
+  .pw input { padding-right: 64px; }
+  .pw .eye {
+    position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+    border: 0; background: transparent; color: var(--muted); font-size: 12px; cursor: pointer; padding: 6px 8px; border-radius: 6px;
+  }
+  .pw .eye:hover { color: var(--text); background: var(--panel2); }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 10px; line-height: 1.6; }
+  .err { color: var(--err); font-size: 12px; min-height: 18px; margin: 10px 0 4px; }
+  .submit {
+    width: 100%; height: 42px; border: 0; border-radius: 10px; cursor: pointer;
+    background: linear-gradient(135deg, #0284c7, #0ea5e9); color: #fff; font: inherit; font-weight: 600; font-size: 14px;
+    transition: filter .15s, opacity .15s;
+  }
+  .submit:hover { filter: brightness(1.08); }
+  .submit:disabled { opacity: .6; cursor: default; filter: none; }
+  .foot { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); text-align: center; color: var(--muted); font-size: 12px; line-height: 1.8; }
+  .foot .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; border: 1px solid #33455e; color: #a7b6cc; background: #151f30; font-size: 11px; }
+  @media (max-width: 480px) {
+    .card { padding: 22px 18px; }
+    .shell { max-width: 100%; }
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <div class="brand">
+    <div class="logo" aria-hidden="true">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="9"></circle>
+        <path d="M3 12h18M12 3c2.7 2.5 4.2 5.6 4.2 9s-1.5 6.5-4.2 9c-2.7-2.5-4.2-5.6-4.2-9S9.3 5.5 12 3z"></path>
+      </svg>
+    </div>
+    <div class="brand-name">NAT Proxy<small>内网穿透管理后台</small></div>
+  </div>
+
+  <div class="card">
+    <h1>登录</h1>
+    <p class="lead">使用用户账号，或服务端的管理员密钥登录后台</p>
+    <div class="tabs" role="tablist" aria-label="登录方式">
+      <button type="button" class="tab active" data-mode="password" role="tab" aria-selected="true">账号密码</button>
+      <button type="button" class="tab" data-mode="token" role="tab" aria-selected="false">管理员密钥</button>
+    </div>
+
+    <form id="login-form" novalidate>
+      <div class="fields" id="fields-password">
+        <div class="field">
+          <label for="username">用户名</label>
+          <input id="username" name="username" autocomplete="username" placeholder="例如：admin" maxlength="64">
+        </div>
+        <div class="field">
+          <label for="password">密码</label>
+          <div class="pw">
+            <input id="password" name="password" type="password" autocomplete="current-password" placeholder="请输入密码" maxlength="256">
+            <button type="button" class="eye" data-target="password" aria-label="显示密码">显示</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="fields hidden" id="fields-token">
+        <div class="field">
+          <label for="admin-token">管理员密钥</label>
+          <div class="pw">
+            <input id="admin-token" name="admin-token" type="password" autocomplete="off" placeholder="adm_..." maxlength="200">
+            <button type="button" class="eye" data-target="admin-token" aria-label="显示密钥">显示</button>
+          </div>
+        </div>
+        <div class="hint">管理员密钥是最高权限凭据；修改请到「设置 → 管理员密钥」，修改后旧密钥立即失效。</div>
+      </div>
+
+      <div class="err" id="login-err" role="alert"></div>
+      <button class="submit" id="btn-submit" type="submit">登 录</button>
+    </form>
+
+    <div class="foot">
+      <span class="pill">当前不开放注册</span><br>
+      账号由管理员在「用户管理」中创建；忘记密码请联系管理员重置。
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  const TOKEN_KEY = 'np_session_token';
+  const $ = (s) => document.querySelector(s);
+  const stored = localStorage.getItem(TOKEN_KEY);
+
+  // A valid existing session skips the login page.
+  if (stored) {
+    fetch('/api/me', { headers: { 'Authorization': 'Bearer ' + stored } })
+      .then((res) => {
+        if (res.ok) { location.replace('./'); }
+        else { localStorage.removeItem(TOKEN_KEY); }
+      })
+      .catch(function () {});
+  }
+
+  let mode = 'password';
+  const tabs = Array.prototype.slice.call(document.querySelectorAll('.tab'));
+  const pwdFields = $('#fields-password');
+  const tokenFields = $('#fields-token');
+  const errEl = $('#login-err');
+  const btn = $('#btn-submit');
+
+  function setMode(next) {
+    mode = next;
+    tabs.forEach(function (t) {
+      const on = t.getAttribute('data-mode') === next;
+      t.classList.toggle('active', on);
+      t.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    pwdFields.classList.toggle('hidden', next !== 'password');
+    tokenFields.classList.toggle('hidden', next !== 'token');
+    errEl.textContent = '';
+    const first = next === 'password' ? $('#username') : $('#admin-token');
+    first.focus();
+  }
+  tabs.forEach(function (t) {
+    t.addEventListener('click', function () { setMode(t.getAttribute('data-mode')); });
+  });
+
+  Array.prototype.forEach.call(document.querySelectorAll('.eye'), function (b) {
+    b.addEventListener('click', function () {
+      const input = document.getElementById(b.getAttribute('data-target'));
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      b.textContent = show ? '隐藏' : '显示';
+      b.setAttribute('aria-label', show ? '隐藏' : '显示');
+    });
+  });
+
+  $('#login-form').addEventListener('submit', async function (ev) {
+    ev.preventDefault();
+    errEl.textContent = '';
+    let payload;
+    if (mode === 'password') {
+      const username = $('#username').value.trim();
+      const password = $('#password').value;
+      if (!username) { errEl.textContent = '请输入用户名'; $('#username').focus(); return; }
+      if (!password) { errEl.textContent = '请输入密码'; $('#password').focus(); return; }
+      payload = { username: username, password: password };
+    } else {
+      const token = $('#admin-token').value.trim();
+      if (!token) { errEl.textContent = '请输入管理员密钥'; $('#admin-token').focus(); return; }
+      payload = { admin_token: token };
+    }
+    btn.disabled = true;
+    btn.textContent = '登录中…';
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) throw new Error(data.error || ('登录失败（HTTP ' + res.status + '）'));
+      localStorage.setItem(TOKEN_KEY, data.token);
+      location.replace('./');
+    } catch (e) {
+      errEl.textContent = e.message || '登录失败';
+      btn.disabled = false;
+      btn.textContent = '登 录';
+    }
+  });
+
+  setMode('password');
+})();
+</script>
+</body>
+</html>

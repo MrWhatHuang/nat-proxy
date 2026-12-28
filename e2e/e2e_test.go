@@ -45,12 +45,14 @@ type svcInfo struct {
 }
 
 type keyInfo struct {
-	ID       string    `json:"id"`
-	Name     string    `json:"name"`
-	Token    string    `json:"token"`
-	Enabled  bool      `json:"enabled"`
-	Online   bool      `json:"online"`
-	Services []svcInfo `json:"services"`
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Token     string    `json:"token"`
+	OwnerID   string    `json:"owner_id,omitempty"`
+	OwnerName string    `json:"owner_name,omitempty"`
+	Enabled   bool      `json:"enabled"`
+	Online    bool      `json:"online"`
+	Services  []svcInfo `json:"services"`
 }
 
 type env struct {
@@ -61,6 +63,7 @@ type env struct {
 	admin         string
 	adminToken    string
 	receiverToken string
+	dataDir       string
 }
 
 func freeAddr(t *testing.T) string {
@@ -92,12 +95,13 @@ func newEnv(t *testing.T) *env {
 	admin := freeAddr(t)
 	token := "adm_e2e_token"
 	receiverToken := "npr_e2e_token"
+	dataDir := t.TempDir()
 	srv, err := server.New(server.Config{
 		Listen:            control,
 		AdminListen:       admin,
 		AdminToken:        token,
 		ReceiverToken:     receiverToken,
-		DataDir:           t.TempDir(),
+		DataDir:           dataDir,
 		InsecurePlaintext: true, // these tests exercise the protocol over loopback HTTP
 		PingInterval:      200 * time.Millisecond,
 		ClientTimeout:     5 * time.Second,
@@ -110,7 +114,7 @@ func newEnv(t *testing.T) *env {
 	done := make(chan struct{})
 	go func() { defer close(done); _ = srv.Run(ctx) }()
 
-	e := &env{t: t, ctx: ctx, cancel: cancel, control: control, admin: admin, adminToken: token, receiverToken: receiverToken}
+	e := &env{t: t, ctx: ctx, cancel: cancel, control: control, admin: admin, adminToken: token, receiverToken: receiverToken, dataDir: dataDir}
 	waitFor(t, 5*time.Second, "admin health", func() bool {
 		resp, err := http.Get("http://" + admin + "/api/health")
 		if err != nil {

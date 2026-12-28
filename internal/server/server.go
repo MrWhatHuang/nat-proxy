@@ -49,10 +49,14 @@ type Config struct {
 type Server struct {
 	cfg           Config
 	store         *Store
+	users         *UserStore
 	adminToken    string
 	receiverToken string
 	log           *log.Logger
 	started       time.Time
+
+	authMu   sync.RWMutex
+	sessions map[string]*session
 
 	mu        sync.Mutex
 	clients   map[string]*clientConn   // keyID -> client
@@ -155,7 +159,22 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	users, err := NewUserStore(cfg.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	// Legacy keys (before multi-tenant) belong to the built-in admin.
+	if _, err := st.AssignOwnerlessKeys(adminUserID); err != nil {
+		return nil, err
+	}
 	token := cfg.AdminToken
+	// A token reset through the admin UI is persisted to <data>/admin-token
+	// and takes precedence over the flag/environment on the next start.
+	if b, e := os.ReadFile(filepath.Join(cfg.DataDir, "admin-token")); e == nil {
+		if t := strings.TrimSpace(string(b)); t != "" {
+			token = t
+		}
+	}
 	if token == "" {
 		token, err = loadOrCreateToken(cfg.DataDir, "admin-token", "adm_")
 		if err != nil {
@@ -172,10 +191,12 @@ func New(cfg Config) (*Server, error) {
 	return &Server{
 		cfg:           cfg,
 		store:         st,
+		users:         users,
 		adminToken:    token,
 		receiverToken: receiverToken,
 		log:           log.New(os.Stderr, "[server] ", log.LstdFlags),
 		started:       time.Now(),
+		sessions:      make(map[string]*session),
 		clients:       make(map[string]*clientConn),
 		receivers:     make(map[string]*receiverConn),
 		streams:       make(map[string]*stream),
@@ -196,12 +217,19 @@ func loadOrCreateToken(dataDir, name, prefix string) (string, error) {
 	return t, nil
 }
 
-// AdminToken returns the token accepted by the admin API.
-func (s *Server) AdminToken() string { return s.adminToken }
-
 // ReceiverToken returns the token accepted by the receiver role. It can list
 // services and open streams but cannot call the admin API.
 func (s *Server) ReceiverToken() string { return s.receiverToken }
+
+// ownerActive reports whether a key's owner account is enabled. Legacy keys
+// without an owner are treated as admin-owned.
+func (s *Server) ownerActive(ownerID string) bool {
+	if ownerID == "" {
+		ownerID = adminUserID
+	}
+	u, ok := s.users.Get(ownerID)
+	return ok && u.Enabled
+}
 
 // Run starts the control listener, the admin UI/API and blocks until ctx is
 // cancelled.
@@ -218,7 +246,7 @@ func (s *Server) Run(ctx context.Context) error {
 
 	s.log.Printf("控制口: %s (TLS: %v)", controlLn.Addr(), s.cfg.TLSCert != "")
 	s.log.Printf("管理页面: http://%s", displayAddr(adminLn.Addr()))
-	s.log.Printf("凭据不打印到日志：admin token 见 %s/admin-token，receiver token 见 %s/receiver-token（或用 --admin-token / --receiver-token 指定）",
+	s.log.Printf("凭据不打印到日志：admin token 由 --admin-token/NP_ADMIN_TOKEN 指定，或在管理页设置后写入 %s/admin-token；receiver token 见 %s/receiver-token",
 		s.cfg.DataDir, s.cfg.DataDir)
 
 	adminSrv := &http.Server{
@@ -339,7 +367,7 @@ func (s *Server) handleConn(nc net.Conn) {
 
 func (s *Server) handleClientAuth(c *wire.Conn, m *wire.Message) {
 	key := s.store.FindByToken(m.Token)
-	if key == nil {
+	if key == nil || !s.ownerActive(key.OwnerID) {
 		_ = c.WriteMessage(&wire.Message{Type: "auth_err", Error: "invalid or disabled key"})
 		_ = c.Close()
 		return
@@ -481,7 +509,7 @@ func (s *Server) serviceList() []wire.ServiceInfo {
 	defer s.mu.Unlock()
 	out := make([]wire.ServiceInfo, 0)
 	for _, k := range keys {
-		if !k.Enabled {
+		if !k.Enabled || !s.ownerActive(k.OwnerID) {
 			continue
 		}
 		out = append(out, s.serviceInfosForKey(k, s.clients[k.ID] != nil)...)
@@ -521,6 +549,10 @@ func (s *Server) handleOpen(rc *receiverConn, m *wire.Message) {
 	}
 	if !key.Enabled {
 		fail("服务所属密钥已停用: " + m.Service)
+		return
+	}
+	if !s.ownerActive(key.OwnerID) {
+		fail("服务所属账号已停用: " + m.Service)
 		return
 	}
 

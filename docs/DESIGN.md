@@ -5,7 +5,7 @@
 - 一台有公网 IP 的 Linux 服务器（AWS EC2）做中转，把内网服务带到本机。
 - 三端都能**主动出站**连服务器：内网主机没有公网 IP、不能做端口映射也可以。
 - 服务端按 **key** 授权：一个 key 可以绑定多个服务，每个服务是 `服务名 + 协议(http/tcp) + 内网 host + 内网 port`；同一 key 的客户端一条连接即可承载它全部服务。
-- 服务端自带管理页面；接收端能「看到」服务端上有哪些代理客户端，并把它们变成本地端口。
+- 服务端自带多租户管理后台（独立登录页、左侧菜单、首页概览 / 图表、用户管理、密钥管理、设置）；接收端能「看到」服务端上有哪些代理客户端，并把它们变成本地端口。
 
 设计取舍：**只用 Go 标准库**，零第三方依赖；协议是「一行 JSON + 原生 TCP 字节流」，
 足够简单，方便排查和二次开发。
@@ -112,13 +112,14 @@ receiver                 server                    client                 内网
 
 ## 7. 持久化
 
-`<data-dir>/keys.json` JSON 文件，程序每次写都 `写临时文件 + rename`（0600）：
+`<data-dir>/keys.json` JSON 文件，程序每次写都 `写临时文件 + rename`（0600）。每个 key 带
+`owner_id`（所属后台用户），旧数据里没有 `owner_id` 的 key 启动时会自动归到内置管理员：
 
 ```json
 {
   "version": 1,
   "keys": [{
-    "id": "k_…", "name": "家里的电脑", "token": "npk_…",
+    "id": "k_…", "name": "家里的电脑", "token": "npk_…", "owner_id": "u_…",
     "enabled": true, "note": "", "created_at": "…", "updated_at": "…",
     "last_seen": "…", "bytes_up": 0, "bytes_down": 0,
     "services": [
@@ -131,14 +132,27 @@ receiver                 server                    client                 内网
 }
 ```
 
-`<data-dir>/admin-token` 只在 `--admin-token` 未指定时自动生成（`adm_` + 24 随机字节 base64url）。
+`<data-dir>/users.json` 保存后台用户：`id / username / password_hash / role(admin|user) / enabled / builtin / note / last_login_at`。
+密码为加随机盐的 PBKDF2-HMAC-SHA256（210000 次迭代），接口永远不返回哈希。内置 `admin`（`u_admin`）
+账号不可停用 / 删除；首个密码为空，可用管理员密钥登录后在「设置」里设置。
+
+`<data-dir>/admin-token` 在 `--admin-token` 未指定时自动生成（`adm_` + 24 随机字节 base64url）；在后台
+「设置」重置管理员密钥后总是写入该文件，之后的启动优先于 `--admin-token` / `NP_ADMIN_TOKEN`。
 `<data-dir>/receiver-token` 同理（`npr_` 前缀）。未配置 `--tls-cert/--tls-key` 时，首次启动还会在
 data-dir 生成自签证书 `tls-selfsigned.crt` / `tls-selfsigned.key`（`--insecure-plaintext` 可关闭 TLS）。
 
+登录会话保存在服务端内存（`nps_` token，12 小时有效），重启后需要重新登录。登录可使用用户名 + 密码，
+或使用管理员密钥（映射到内置 `u_admin`）。`POST /api/me/password` 修改当前用户密码（保留当前会话、注销
+该用户其他会话）；`POST /api/settings/admin-token` 仅管理员可用（注销其他管理员会话、持久化新密钥）；
+管理员还可创建 / 停用 / 删除用户和重置任意用户密码。当前不开放注册。
+
 ## 8. 安全模型
 
-- **admin token**：只用于管理页 / admin API，等于 root 权限，务必保管好。管理页面默认只绑
-  127.0.0.1，用 SSH 隧道访问。
+- **admin token**：兼容接口的静态最高权限密钥，等于 root 权限，务必保管好；也可用普通后台账号登录。
+  管理页面默认只绑 127.0.0.1，用 SSH 隧道访问。
+- **后台用户 / 会话**：角色 `admin`（可管理所有用户和全部 key）与 `user`（只读写自己的 key / 连接 / 概览）；
+  会话 token 12 小时有效，停用 / 删除用户或重置密码会立即注销会话。用户停用后其 key 认证也会失败，
+  已有客户端立即被踢下线。
 - **receiver token (`npr_…`)**：只用于 receiver 认证（list / open），不能调用管理 API。
   泄漏后删掉 `<data-dir>/receiver-token` 并重启即可换新。
 - **client key (`npk_…`)**：授权它名下的一组服务（各服务各自有 服务名 / 协议 / host:port）；`FindByToken` 只认 enabled 的 key。
@@ -150,7 +164,7 @@ data-dir 生成自签证书 `tls-selfsigned.crt` / `tls-selfsigned.key`（`--ins
   `--insecure-plaintext` / `--tls=false` 仅限本机调试。绝不在生产用 `--tls-skip-verify`。
 - **信任边界**：服务目标（target）由服务端配置并下发给客户端 dial —— 服务端被入侵可在客户端
   内网横向移动，服务端要单独保管。
-- **不做的事**：不是通用 HTTP 代理、不做域名路由 / 虚拟主机、不做用户系统、不限速。
+- **不做的事**：不是通用 HTTP 代理、不做域名路由 / 虚拟主机、不做开放注册 / SSO / OIDC、不限速。
   key 数 / 连接数多了要换更正式的方案（或加限流）。
 
 ## 9. 关键源文件
@@ -161,8 +175,12 @@ data-dir 生成自签证书 `tls-selfsigned.crt` / `tls-selfsigned.key`（`--ins
 | `internal/wire/net.go` | `Dial`（可选 TLS） / `LoadServerTLS` |
 | `internal/server/server.go` | 控制口 accept、client/receiver 读循环、`handleOpen`、data 认领、`relayStream`、超时回收 |
 | `internal/server/store.go` | `Key` 与 `Store`（keys.json 持久化） |
-| `internal/server/admin.go` | 管理 API 与 `/` 页面 handler |
-| `internal/server/admin.html` | 管理页（原生 JS，无外部依赖，内嵌 via go:embed） |
+| `internal/server/admin.go` | 管理 API（密钥 / 多租户 / 概览 / 连接）与 `/`、`/login` 页面 handler |
+| `internal/server/users.go` | 用户模型、users.json 存储、PBKDF2 密码哈希与校验 |
+| `internal/server/auth.go` | 登录 / 会话 / 当前用户 / 改密 / 管理员密钥重置 |
+| `internal/server/admin_users.go` | 管理员用户管理 API |
+| `internal/server/admin.html` | 管理后台 SPA（左侧菜单、首页图表、用户 / 密钥 / 设置，原生 JS 无外部依赖） |
+| `internal/server/login.html` | 独立登录页（账号密码 / 管理员密钥两种登录方式） |
 | `internal/client/client.go` | 客户端：auth / 重连 / `handleDial` / 数据通道 |
 | `internal/receiver/receiver.go` | 接收端：控制连接、`Services`、`AddMapping`、本地 listener |
 | `internal/receiver/ui.go` / `ui.html` | 本地控制台 API 与页面 |

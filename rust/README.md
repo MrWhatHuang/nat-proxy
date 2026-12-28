@@ -44,8 +44,8 @@ crates/natproxy-core/src/ui.html       控制台页面（与 internal/receiver/u
 crates/natproxy-cli/src/main.rs        natproxy-rs 命令行入口
 ```
 
-`natproxy-core` 是普通库：之后要套 Tauri 壳时，直接依赖它、在 Tauri command 里调
-`client::run_client` / `receiver::Receiver` 即可（Tokio 运行时与 Tauri 一致）。
+`natproxy-core` 也是桌面端的核心库：`apps/desktop`（Tauri v2）直接依赖它，在 Tauri command 里调用
+`client::run_client` / `receiver::Receiver`（Tokio 运行时与 Tauri 一致）。
 
 ## 测试
 
@@ -53,6 +53,5 @@ crates/natproxy-cli/src/main.rs        natproxy-rs 命令行入口
 cargo test --workspace
 ```
 
-端到端（需要本地 Go 工具链和 `go build ./cmd/natproxy` 的产物）：起 Go server 后分别用
-`natproxy-rs client` / `natproxy-rs receiver` 连接，和 Go 版的行为一致（HTTP、TCP、TLS、
-WebSocket 隧道都验证过）。
+端到端（需要本地 Go 和 Cargo 工具链）：在仓库根目录运行 `./scripts/rust-e2e.sh`（或 `make rust-e2e`），
+会先构建 Go server，再用 `natproxy-rs client` / `natproxy-rs receiver` 通过 TLS 跑通一条 HTTP 隧道。
