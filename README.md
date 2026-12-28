@@ -531,7 +531,8 @@ npm run build         # 构建本机安装包（等价于 tauri build）
 ```
 
 自动构建：[`.github/workflows/tauri.yml`](.github/workflows/tauri.yml) 在 push `app-v*` tag 时，用 `tauri-action`
-在 macOS（arm64 / x64）、Ubuntu 22.04、Windows 上分别构建 dmg、deb / rpm / AppImage、msi / NSIS setup exe，
+在 macOS arm64（`macos-15`）、Ubuntu 22.04、Windows 上分别构建 dmg、deb / rpm / AppImage、msi / NSIS setup exe，
+Windows 另有一个 `--no-bundle` 的**免安装单文件 exe**（`uploadPlainBinary`，直接双击运行，依赖系统的 WebView2 Runtime）；
 直接创建 / 更新非 draft 的 GitHub Release（标题 `natproxy desktop v<version>`，自动生成 release notes），
 同时上传 workflow artifacts。Actions 页面手动 `workflow_dispatch` 只构建并上传 artifacts，不创建 Release。
 Tauri 不支持跨平台交叉编译，所以每种目标必须跑在对应的 runner 上。
