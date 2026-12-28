@@ -63,6 +63,7 @@ type Server struct {
 	clients   map[string]*clientConn   // keyID -> client
 	receivers map[string]*receiverConn // receiver id -> receiver
 	streams   map[string]*stream
+	kicked    map[string]bool // keyIDs currently force-offline by an admin
 
 	upBytes   atomic.Uint64
 	downBytes atomic.Uint64
@@ -72,6 +73,7 @@ type clientConn struct {
 	keyID       string
 	name        string
 	deviceID    string
+	clientVer   string
 	conn        *wire.Conn
 	remote      string
 	connectedAt time.Time
@@ -91,6 +93,7 @@ func (c *clientConn) close() {
 type receiverConn struct {
 	id          string
 	deviceID    string
+	clientVer   string
 	conn        *wire.Conn
 	remote      string
 	connectedAt time.Time
@@ -208,6 +211,7 @@ func New(cfg Config) (*Server, error) {
 		clients:       make(map[string]*clientConn),
 		receivers:     make(map[string]*receiverConn),
 		streams:       make(map[string]*stream),
+		kicked:        make(map[string]bool),
 	}, nil
 }
 
@@ -401,11 +405,21 @@ func (s *Server) handleClientAuth(c *wire.Conn, m *wire.Message) {
 			return
 		}
 	}
+	// A key that an administrator forced offline must not silently reconnect.
+	s.mu.Lock()
+	kicked := s.kicked[key.ID]
+	s.mu.Unlock()
+	if kicked {
+		_ = c.WriteMessage(&wire.Message{Type: "auth_err", Error: "kicked: 已被管理员下线，请勿自动重连"})
+		_ = c.Close()
+		return
+	}
 
 	cc := &clientConn{
 		keyID:       key.ID,
 		name:        key.Name,
 		deviceID:    m.DeviceID,
+		clientVer:   m.ClientVersion,
 		conn:        c,
 		remote:      c.C.RemoteAddr().String(),
 		connectedAt: time.Now(),
@@ -498,6 +512,7 @@ func (s *Server) handleReceiverAuth(c *wire.Conn, m *wire.Message) {
 	rc := &receiverConn{
 		id:          wire.RandomID("rcv_"),
 		deviceID:    m.DeviceID,
+		clientVer:   m.ClientVersion,
 		conn:        c,
 		remote:      c.C.RemoteAddr().String(),
 		connectedAt: time.Now(),
@@ -572,6 +587,9 @@ func (s *Server) serviceList() []wire.ServiceInfo {
 func (s *Server) serviceInfosForKey(k *Key, online bool) []wire.ServiceInfo {
 	out := make([]wire.ServiceInfo, 0, len(k.Services))
 	for _, sv := range k.Services {
+		if !sv.Enabled {
+			continue
+		}
 		out = append(out, wire.ServiceInfo{
 			Name:     sv.Name,
 			Protocol: sv.Protocol,
@@ -600,6 +618,10 @@ func (s *Server) handleOpen(rc *receiverConn, m *wire.Message) {
 	}
 	if !key.Enabled {
 		fail("服务所属密钥已停用: " + m.Service)
+		return
+	}
+	if !svc.Enabled {
+		fail("服务已停用: " + m.Service)
 		return
 	}
 	if !s.ownerActive(key.OwnerID) {

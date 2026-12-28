@@ -34,6 +34,7 @@ type Device struct {
 	OwnerID    string    `json:"owner_id"`
 	MachineID  string    `json:"machine_id"`
 	Hostname   string    `json:"hostname"`
+	Name       string    `json:"name,omitempty"` // admin-assigned display name
 	OS         string    `json:"os"`
 	Arch       string    `json:"arch"`
 	AppVersion string    `json:"app_version"`
@@ -194,6 +195,19 @@ func (s *DeviceStore) Deny(id, note string) (*Device, error) {
 		if note != "" {
 			d.Note = note
 		}
+		return nil
+	})
+}
+
+// Rename sets a custom display name for a device. An empty name clears it so
+// the UI falls back to the machine hostname.
+func (s *DeviceStore) Rename(id, name string) (*Device, error) {
+	name = strings.TrimSpace(name)
+	if len([]rune(name)) > 64 {
+		return nil, errors.New("设备名最多 64 个字符")
+	}
+	return s.update(id, func(d *Device) error {
+		d.Name = name
 		return nil
 	})
 }

@@ -24,6 +24,7 @@ type Service struct {
 	Protocol   string    `json:"protocol"` // http | tcp
 	TargetHost string    `json:"target_host"`
 	TargetPort int       `json:"target_port"`
+	Enabled    bool      `json:"enabled"`
 	Note       string    `json:"note,omitempty"`
 	CreatedAt  time.Time `json:"created_at"`
 	UpdatedAt  time.Time `json:"updated_at"`
@@ -129,6 +130,7 @@ func (s *Store) load(b []byte) error {
 					Protocol:   legacy.Protocol,
 					TargetHost: legacy.TargetHost,
 					TargetPort: legacy.TargetPort,
+					Enabled:    true,
 					CreatedAt:  k.CreatedAt,
 					UpdatedAt:  k.UpdatedAt,
 				}}
@@ -136,6 +138,13 @@ func (s *Store) load(b []byte) error {
 		}
 		if k.Services == nil {
 			k.Services = []*Service{}
+		}
+		// Services persisted before the Enabled field existed decode as false;
+		// treat them as enabled so upgrades don't silently disable everything.
+		for _, sv := range k.Services {
+			if !sv.Enabled {
+				sv.Enabled = true
+			}
 		}
 		s.keys = append(s.keys, &k)
 	}
@@ -370,7 +379,7 @@ func (s *Store) AddService(keyID, name, protocol, host string, port int, note st
 	now := time.Now()
 	sv := &Service{
 		ID: wire.RandomID("sv_"), Name: name, Protocol: protocol,
-		TargetHost: host, TargetPort: port, Note: strings.TrimSpace(note),
+		TargetHost: host, TargetPort: port, Enabled: true, Note: strings.TrimSpace(note),
 		CreatedAt: now, UpdatedAt: now,
 	}
 	key.Services = append(key.Services, sv)

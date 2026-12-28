@@ -48,7 +48,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/devices", s.auth(s.handleListDevices))
 	mux.HandleFunc("POST /api/devices/{id}/approve", s.auth(s.handleApproveDevice))
 	mux.HandleFunc("POST /api/devices/{id}/deny", s.auth(s.handleDenyDevice))
+	mux.HandleFunc("POST /api/devices/{id}/rename", s.auth(s.handleRenameDevice))
 	mux.HandleFunc("DELETE /api/devices/{id}", s.auth(s.handleDeleteDevice))
+	mux.HandleFunc("POST /api/devices/kick", s.auth(s.handleKickConn))
 	// WebSocket upgrade tunnel: lets clients/receivers use an HTTPS reverse
 	// proxy in front of the admin listener when the raw control port is blocked.
 	mux.HandleFunc("GET /tunnel", s.handleTunnelUpgrade)
@@ -112,6 +114,11 @@ type keyView struct {
 	RemoteAddr    string `json:"remote_addr,omitempty"`
 	ConnectedAt   string `json:"connected_at,omitempty"`
 	ActiveStreams int    `json:"active_streams"`
+	// ServicesOnline is the number of this key's services whose owning
+	// client is currently online (a service is reachable only while its
+	// key's client is connected).
+	ServicesOnline int `json:"services_online"`
+	ServicesTotal  int `json:"services_total"`
 }
 
 func (s *Server) viewKey(k *Key) keyView {
@@ -131,6 +138,15 @@ func (s *Server) viewKey(k *Key) keyView {
 		}
 	}
 	s.mu.Unlock()
+	v.ServicesTotal = len(k.Services)
+	if v.Online {
+		// The key's client is connected, so all enabled services are online.
+		for _, sv := range k.Services {
+			if sv.Enabled {
+				v.ServicesOnline++
+			}
+		}
+	}
 	return v
 }
 
@@ -184,6 +200,7 @@ type servicePatchRequest struct {
 	TargetHost *string `json:"target_host"`
 	TargetPort *int    `json:"target_port"`
 	Note       *string `json:"note"`
+	Enabled    *bool   `json:"enabled"`
 }
 
 func normalizeProtocol(p string) (string, error) {
@@ -349,6 +366,8 @@ func (s *Server) handlePatchKey(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Enabled != nil && !*req.Enabled {
 		s.kickKey(keyID)
+	} else if req.Enabled != nil && *req.Enabled {
+		s.clearKick(keyID) // re-enabling lets the client connect again
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"key": s.viewKey(key)})
 }
@@ -418,6 +437,9 @@ func (s *Server) handlePatchService(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Note != nil {
 			sv.Note = strings.TrimSpace(*req.Note)
+		}
+		if req.Enabled != nil {
+			sv.Enabled = *req.Enabled
 		}
 		return nil
 	})
@@ -494,7 +516,8 @@ func (s *Server) handleRotateKey(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "密钥不存在")
 		return
 	}
-	s.kickKey(keyID) // force the old-token client to re-auth with the new token
+	s.kickKey(keyID)   // force the old-token client to re-auth with the new token
+	s.clearKick(keyID) // rotating the key re-arms the client
 	writeJSON(w, http.StatusOK, map[string]any{"key": s.viewKey(key)})
 }
 
@@ -515,6 +538,36 @@ func (s *Server) kickKey(id string) {
 	for _, sid := range ids {
 		s.failStream(sid, "密钥已被修改或停用")
 	}
+}
+
+// kickKeyPermanent force-offlines a key and prevents it from reconnecting
+// until an administrator clears the mark (approve / enable / rotate).
+func (s *Server) kickKeyPermanent(id string) {
+	s.mu.Lock()
+	s.kicked[id] = true
+	cc := s.clients[id]
+	var ids []string
+	for sid, st := range s.streams {
+		if st.keyID == id {
+			ids = append(ids, sid)
+		}
+	}
+	s.mu.Unlock()
+	if cc != nil {
+		// Tell the client it was kicked so it stops reconnecting.
+		_ = cc.conn.WriteMessage(&wire.Message{Type: "auth_err", Error: "kicked: 已被管理员下线，请勿自动重连"})
+		cc.close()
+	}
+	for _, sid := range ids {
+		s.failStream(sid, "已被管理员下线")
+	}
+}
+
+// clearKick removes the force-offline mark for a key.
+func (s *Server) clearKick(id string) {
+	s.mu.Lock()
+	delete(s.kicked, id)
+	s.mu.Unlock()
 }
 
 type overviewResponse struct {
