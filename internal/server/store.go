@@ -1,6 +1,7 @@
 package server
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -184,7 +185,7 @@ func (s *Store) FindByToken(token string) *Key {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, k := range s.keys {
-		if k.Token == token {
+		if subtle.ConstantTimeCompare([]byte(k.Token), []byte(token)) == 1 {
 			if !k.Enabled {
 				return nil
 			}

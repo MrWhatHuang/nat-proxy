@@ -25,15 +25,20 @@ import (
 
 // Config configures a Server.
 type Config struct {
-	Listen      string // control listener, e.g. ":7000"
-	AdminListen string // admin UI/API listener, e.g. ":9000"
-	AdminToken  string // admin login token; if empty one is generated and persisted
-	DataDir     string // directory for keys.json + admin-token
+	Listen        string // control listener, e.g. ":7000"
+	AdminListen   string // admin UI/API listener; default 127.0.0.1:9000
+	AdminToken    string // admin login token; if empty one is generated and persisted
+	ReceiverToken string // receiver login token; if empty one is generated and persisted
+	DataDir       string // directory for keys.json, admin-token, receiver-token, tls-selfsigned.*
 
-	TLSCert      string // optional TLS for the control listener
-	TLSKey       string
-	AdminTLSCert string // optional TLS for the admin listener
-	AdminTLSKey  string
+	// TLS is on by default. If TLSCert/TLSKey are empty a self-signed
+	// certificate is generated in DataDir. InsecurePlaintext turns TLS off
+	// and is only for local development.
+	TLSCert           string // TLS for the control listener
+	TLSKey            string
+	InsecurePlaintext bool
+	AdminTLSCert      string // optional TLS for the admin listener
+	AdminTLSKey       string
 
 	PingInterval  time.Duration // default 20s
 	ClientTimeout time.Duration // drop a silent peer after this; default 75s
@@ -42,11 +47,12 @@ type Config struct {
 
 // Server is the relay server.
 type Server struct {
-	cfg        Config
-	store      *Store
-	adminToken string
-	log        *log.Logger
-	started    time.Time
+	cfg           Config
+	store         *Store
+	adminToken    string
+	receiverToken string
+	log           *log.Logger
+	started       time.Time
 
 	mu        sync.Mutex
 	clients   map[string]*clientConn   // keyID -> client
@@ -112,13 +118,16 @@ type stream struct {
 }
 
 // New creates a Server. It loads the key store and, if necessary, creates
-// and persists an admin token under DataDir.
+// and persists the admin token and receiver token under DataDir. Unless
+// InsecurePlaintext is set, the control listener always speaks TLS: given
+// TLSCert/TLSKey are used, otherwise a self-signed certificate is generated
+// in DataDir.
 func New(cfg Config) (*Server, error) {
 	if cfg.Listen == "" {
 		cfg.Listen = ":7000"
 	}
 	if cfg.AdminListen == "" {
-		cfg.AdminListen = ":9000"
+		cfg.AdminListen = "127.0.0.1:9000"
 	}
 	if cfg.DataDir == "" {
 		cfg.DataDir = "./data"
@@ -132,37 +141,55 @@ func New(cfg Config) (*Server, error) {
 	if cfg.DialTimeout <= 0 {
 		cfg.DialTimeout = 30 * time.Second
 	}
+	if (cfg.TLSCert == "") != (cfg.TLSKey == "") {
+		return nil, errors.New("--tls-cert 和 --tls-key 必须同时提供")
+	}
+	if cfg.TLSCert == "" && !cfg.InsecurePlaintext {
+		certFile, keyFile, err := wire.EnsureSelfSignedCert(cfg.DataDir)
+		if err != nil {
+			return nil, fmt.Errorf("生成自签 TLS 证书: %w", err)
+		}
+		cfg.TLSCert, cfg.TLSKey = certFile, keyFile
+	}
 	st, err := NewStore(cfg.DataDir)
 	if err != nil {
 		return nil, err
 	}
 	token := cfg.AdminToken
 	if token == "" {
-		token, err = loadOrCreateAdminToken(cfg.DataDir)
+		token, err = loadOrCreateToken(cfg.DataDir, "admin-token", "adm_")
+		if err != nil {
+			return nil, err
+		}
+	}
+	receiverToken := cfg.ReceiverToken
+	if receiverToken == "" {
+		receiverToken, err = loadOrCreateToken(cfg.DataDir, "receiver-token", "npr_")
 		if err != nil {
 			return nil, err
 		}
 	}
 	return &Server{
-		cfg:        cfg,
-		store:      st,
-		adminToken: token,
-		log:        log.New(os.Stderr, "[server] ", log.LstdFlags),
-		started:    time.Now(),
-		clients:    make(map[string]*clientConn),
-		receivers:  make(map[string]*receiverConn),
-		streams:    make(map[string]*stream),
+		cfg:           cfg,
+		store:         st,
+		adminToken:    token,
+		receiverToken: receiverToken,
+		log:           log.New(os.Stderr, "[server] ", log.LstdFlags),
+		started:       time.Now(),
+		clients:       make(map[string]*clientConn),
+		receivers:     make(map[string]*receiverConn),
+		streams:       make(map[string]*stream),
 	}, nil
 }
 
-func loadOrCreateAdminToken(dataDir string) (string, error) {
-	p := filepath.Join(dataDir, "admin-token")
+func loadOrCreateToken(dataDir, name, prefix string) (string, error) {
+	p := filepath.Join(dataDir, name)
 	if b, err := os.ReadFile(p); err == nil {
 		if t := strings.TrimSpace(string(b)); t != "" {
 			return t, nil
 		}
 	}
-	t := wire.RandomToken("adm_")
+	t := wire.RandomToken(prefix)
 	if err := os.WriteFile(p, []byte(t+"\n"), 0o600); err != nil {
 		return "", err
 	}
@@ -171,6 +198,10 @@ func loadOrCreateAdminToken(dataDir string) (string, error) {
 
 // AdminToken returns the token accepted by the admin API.
 func (s *Server) AdminToken() string { return s.adminToken }
+
+// ReceiverToken returns the token accepted by the receiver role. It can list
+// services and open streams but cannot call the admin API.
+func (s *Server) ReceiverToken() string { return s.receiverToken }
 
 // Run starts the control listener, the admin UI/API and blocks until ctx is
 // cancelled.
@@ -185,10 +216,16 @@ func (s *Server) Run(ctx context.Context) error {
 		return fmt.Errorf("listen admin: %w", err)
 	}
 
-	s.log.Printf("控制口: %s", controlLn.Addr())
-	s.log.Printf("管理页面: http://%s  (admin token: %s)", displayAddr(adminLn.Addr()), s.adminToken)
+	s.log.Printf("控制口: %s (TLS: %v)", controlLn.Addr(), s.cfg.TLSCert != "")
+	s.log.Printf("管理页面: http://%s", displayAddr(adminLn.Addr()))
+	s.log.Printf("凭据不打印到日志：admin token 见 %s/admin-token，receiver token 见 %s/receiver-token（或用 --admin-token / --receiver-token 指定）",
+		s.cfg.DataDir, s.cfg.DataDir)
 
-	adminSrv := &http.Server{Handler: s.routes()}
+	adminSrv := &http.Server{
+		Handler:           s.routes(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 	go func() {
 		if err := adminSrv.Serve(adminLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			s.log.Printf("admin serve: %v", err)
@@ -375,8 +412,8 @@ func (s *Server) clientReadLoop(cc *clientConn) {
 // --- receivers -------------------------------------------------------------
 
 func (s *Server) handleReceiverAuth(c *wire.Conn, m *wire.Message) {
-	if subtle.ConstantTimeCompare([]byte(m.Token), []byte(s.adminToken)) != 1 {
-		_ = c.WriteMessage(&wire.Message{Type: "auth_err", Error: "invalid admin token"})
+	if subtle.ConstantTimeCompare([]byte(m.Token), []byte(s.receiverToken)) != 1 {
+		_ = c.WriteMessage(&wire.Message{Type: "auth_err", Error: "invalid receiver token"})
 		_ = c.Close()
 		return
 	}
@@ -527,7 +564,7 @@ func (s *Server) handleOpen(rc *receiverConn, m *wire.Message) {
 func (s *Server) handleDataAuth(c *wire.Conn, m *wire.Message) {
 	s.mu.Lock()
 	st := s.streams[m.Stream]
-	if st == nil || st.ticket == "" || m.Ticket != st.ticket {
+	if st == nil || st.ticket == "" || subtle.ConstantTimeCompare([]byte(m.Ticket), []byte(st.ticket)) != 1 {
 		s.mu.Unlock()
 		_ = c.Close()
 		return

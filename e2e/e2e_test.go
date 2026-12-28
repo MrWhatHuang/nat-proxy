@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -52,12 +54,13 @@ type keyInfo struct {
 }
 
 type env struct {
-	t          *testing.T
-	ctx        context.Context
-	cancel     context.CancelFunc
-	control    string
-	admin      string
-	adminToken string
+	t             *testing.T
+	ctx           context.Context
+	cancel        context.CancelFunc
+	control       string
+	admin         string
+	adminToken    string
+	receiverToken string
 }
 
 func freeAddr(t *testing.T) string {
@@ -88,22 +91,26 @@ func newEnv(t *testing.T) *env {
 	control := freeAddr(t)
 	admin := freeAddr(t)
 	token := "adm_e2e_token"
+	receiverToken := "npr_e2e_token"
 	srv, err := server.New(server.Config{
-		Listen:        control,
-		AdminListen:   admin,
-		AdminToken:    token,
-		DataDir:       t.TempDir(),
-		PingInterval:  200 * time.Millisecond,
-		ClientTimeout: 5 * time.Second,
-		DialTimeout:   5 * time.Second,
+		Listen:            control,
+		AdminListen:       admin,
+		AdminToken:        token,
+		ReceiverToken:     receiverToken,
+		DataDir:           t.TempDir(),
+		InsecurePlaintext: true, // these tests exercise the protocol over loopback HTTP
+		PingInterval:      200 * time.Millisecond,
+		ClientTimeout:     5 * time.Second,
+		DialTimeout:       5 * time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	go func() { _ = srv.Run(ctx) }()
+	done := make(chan struct{})
+	go func() { defer close(done); _ = srv.Run(ctx) }()
 
-	e := &env{t: t, ctx: ctx, cancel: cancel, control: control, admin: admin, adminToken: token}
+	e := &env{t: t, ctx: ctx, cancel: cancel, control: control, admin: admin, adminToken: token, receiverToken: receiverToken}
 	waitFor(t, 5*time.Second, "admin health", func() bool {
 		resp, err := http.Get("http://" + admin + "/api/health")
 		if err != nil {
@@ -112,7 +119,15 @@ func newEnv(t *testing.T) *env {
 		_ = resp.Body.Close()
 		return resp.StatusCode == 200
 	})
-	t.Cleanup(cancel)
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+		// relay goroutines may still be finishing their final traffic-counter write
+		time.Sleep(50 * time.Millisecond)
+	})
 	return e
 }
 
@@ -219,7 +234,7 @@ func startClient(e *env, token string) (context.CancelFunc, <-chan struct{}) {
 }
 
 func startReceiver(e *env) (*receiver.Receiver, context.CancelFunc) {
-	rx := receiver.New(receiver.Config{Server: e.control, Token: e.adminToken, UIListen: ""})
+	rx := receiver.New(receiver.Config{Server: e.control, Token: e.receiverToken, UIListen: ""})
 	ctx, cancel := context.WithCancel(e.ctx)
 	go func() { _ = rx.Run(ctx) }()
 	wc, wcancel := context.WithTimeout(ctx, 5*time.Second)
@@ -472,7 +487,7 @@ func TestWebSocketTunnelTransport(t *testing.T) {
 	go func() { _ = cl.Run(cctx) }()
 	e.waitOnline("wsweb", true)
 
-	rx := receiver.New(receiver.Config{Server: wsURL, Token: e.adminToken, UIListen: ""})
+	rx := receiver.New(receiver.Config{Server: wsURL, Token: e.receiverToken, UIListen: ""})
 	rctx, rcancel := context.WithCancel(e.ctx)
 	defer rcancel()
 	go func() { _ = rx.Run(rctx) }()
@@ -504,5 +519,182 @@ func TestWebSocketTunnelTransport(t *testing.T) {
 	_ = resp2.Body.Close()
 	if resp2.StatusCode != http.StatusBadRequest {
 		t.Fatalf("plain GET /tunnel: got %d want 400", resp2.StatusCode)
+	}
+}
+
+func TestReceiverTokenSeparatedFromAdminToken(t *testing.T) {
+	e := newEnv(t)
+
+	// The admin token is NOT accepted for the receiver role any more.
+	nc, err := wire.Dial(e.control, wire.DialOptions{Timeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := wire.NewConn(nc)
+	if err := conn.WriteMessage(&wire.Message{Type: "auth", Role: "receiver", Token: e.adminToken}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := conn.ReadMessage()
+	if err != nil || m.Type != "auth_err" {
+		t.Fatalf("admin token as receiver: got %v %v, want auth_err", m, err)
+	}
+	_ = nc.Close()
+
+	// The receiver token cannot use the admin API.
+	if status, _ := e.api("GET", "/api/keys", e.receiverToken, nil); status != http.StatusUnauthorized {
+		t.Fatalf("receiver token on admin API: want 401 got %d", status)
+	}
+
+	// The receiver token does authenticate the receiver role.
+	nc2, err := wire.Dial(e.control, wire.DialOptions{Timeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn2 := wire.NewConn(nc2)
+	if err := conn2.WriteMessage(&wire.Message{Type: "auth", Role: "receiver", Token: e.receiverToken}); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := conn2.ReadMessage(); err != nil || m.Type != "auth_ok" {
+		t.Fatalf("receiver token: got %v %v, want auth_ok", m, err)
+	}
+	_ = nc2.Close()
+}
+
+func TestAdminAPITokenQueryParamRejected(t *testing.T) {
+	e := newEnv(t)
+	resp, err := http.Get("http://" + e.admin + "/api/keys?token=" + url.QueryEscape(e.adminToken))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("token in query string: got %d want 401", resp.StatusCode)
+	}
+}
+
+func TestTLSIsOnByDefault(t *testing.T) {
+	control := freeAddr(t)
+	admin := freeAddr(t)
+	dir := t.TempDir()
+	srv, err := server.New(server.Config{
+		Listen: control, AdminListen: admin,
+		AdminToken: "adm_tls_test", ReceiverToken: "npr_tls_test",
+		DataDir: dir, PingInterval: 200 * time.Millisecond,
+		ClientTimeout: 5 * time.Second, DialTimeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = srv.Run(ctx) }()
+	waitFor(t, 5*time.Second, "admin health", func() bool {
+		resp, err := http.Get("http://" + admin + "/api/health")
+		if err != nil {
+			return false
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode == 200
+	})
+
+	certPath := filepath.Join(dir, wire.SelfSignedCertFile)
+	if _, err := os.Stat(certPath); err != nil {
+		t.Fatalf("self-signed cert was not generated: %v", err)
+	}
+	// With the generated cert as CA the TLS control port works.
+	nc, err := wire.Dial(control, wire.DialOptions{Timeout: 2 * time.Second, TLS: true, TLSCAFile: certPath})
+	if err != nil {
+		t.Fatalf("TLS dial with generated CA: %v", err)
+	}
+	conn := wire.NewConn(nc)
+	if err := conn.WriteMessage(&wire.Message{Type: "auth", Role: "client", Token: "wrong"}); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := conn.ReadMessage(); err != nil || m.Type != "auth_err" {
+		t.Fatalf("TLS control port: got %v %v, want auth_err", m, err)
+	}
+	_ = nc.Close()
+
+	// Without trusting the generated CA, certificate verification must fail.
+	if nc2, err := wire.Dial(control, wire.DialOptions{Timeout: 2 * time.Second, TLS: true}); err == nil {
+		_ = nc2.Close()
+		t.Fatal("TLS dial without CA unexpectedly succeeded")
+	}
+	// A plaintext client must not get a protocol reply from the TLS listener.
+	pc, err := wire.Dial(control, wire.DialOptions{Timeout: 2 * time.Second})
+	if err == nil {
+		_ = pc.SetDeadline(time.Now().Add(2 * time.Second))
+		_ = wire.NewConn(pc).WriteMessage(&wire.Message{Type: "auth", Role: "client", Token: "wrong"})
+		if _, err := wire.NewConn(pc).ReadMessage(); err == nil {
+			t.Fatal("plaintext client got a reply from the TLS control port")
+		}
+		_ = pc.Close()
+	}
+}
+
+func TestReceiverUIGuard(t *testing.T) {
+	e := newEnv(t)
+	ui := freeAddr(t)
+	rx := receiver.New(receiver.Config{Server: e.control, Token: e.receiverToken, UIListen: ui})
+	ctx, cancel := context.WithCancel(e.ctx)
+	defer cancel()
+	go func() { _ = rx.Run(ctx) }()
+	waitFor(t, 5*time.Second, "receiver UI up", func() bool {
+		resp, err := http.Get("http://" + ui + "/api/state")
+		if err != nil {
+			return false
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode == 200
+	})
+
+	// DNS-rebinding style Host is rejected.
+	req, _ := http.NewRequest("GET", "http://"+ui+"/api/state", nil)
+	req.Host = "evil.example"
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("bad Host: got %d want 403", resp.StatusCode)
+	}
+
+	// Cross-origin JSON POST is rejected.
+	req2, _ := http.NewRequest("POST", "http://"+ui+"/api/mappings", strings.NewReader(`{"service":"x","local":"0.0.0.0:0"}`))
+	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set("Origin", "http://evil.example")
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp2.Body.Close()
+	if resp2.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-origin POST: got %d want 403", resp2.StatusCode)
+	}
+
+	// A cross-site form can only send text/plain; that must be rejected too.
+	req3, _ := http.NewRequest("POST", "http://"+ui+"/api/mappings", strings.NewReader(`{"service":"x","local":"0.0.0.0:0"}`))
+	req3.Header.Set("Content-Type", "text/plain")
+	resp3, err := http.DefaultClient.Do(req3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp3.Body.Close()
+	if resp3.StatusCode != http.StatusUnsupportedMediaType {
+		t.Fatalf("text/plain POST: got %d want 415", resp3.StatusCode)
+	}
+
+	// Same-origin JSON still works.
+	req4, _ := http.NewRequest("POST", "http://"+ui+"/api/mappings", strings.NewReader(`{"service":"x","local":"127.0.0.1:0"}`))
+	req4.Header.Set("Content-Type", "application/json")
+	req4.Header.Set("Origin", "http://"+ui)
+	resp4, err := http.DefaultClient.Do(req4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp4.Body.Close()
+	if resp4.StatusCode != http.StatusCreated {
+		t.Fatalf("same-origin JSON POST: got %d want 201", resp4.StatusCode)
 	}
 }

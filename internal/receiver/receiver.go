@@ -22,7 +22,7 @@ import (
 // Config configures a Receiver.
 type Config struct {
 	Server      string // host:port of the server control listener
-	Token       string // admin token (same as server --admin-token)
+	Token       string // receiver token (server <data-dir>/receiver-token, not the admin token)
 	UIListen    string // local web console, e.g. "127.0.0.1:8686"; "" disables it
 	Dial        wire.DialOptions
 	InitialMaps []string // "service=localAddr", applied once connected

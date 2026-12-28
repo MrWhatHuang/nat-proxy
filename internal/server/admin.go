@@ -63,9 +63,6 @@ func (s *Server) auth(h http.HandlerFunc) http.HandlerFunc {
 				tok = strings.TrimSpace(a[len("Bearer "):])
 			}
 		}
-		if tok == "" {
-			tok = r.URL.Query().Get("token")
-		}
 		if subtle.ConstantTimeCompare([]byte(tok), []byte(s.adminToken)) != 1 {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized: 需要正确的 admin token"})
 			return
@@ -77,6 +74,7 @@ func (s *Server) auth(h http.HandlerFunc) http.HandlerFunc {
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
 }

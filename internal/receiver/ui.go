@@ -5,7 +5,10 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"natproxy/internal/wire"
@@ -34,7 +37,12 @@ func (r *Receiver) serveUI(ctx context.Context) error {
 	})
 	mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, req *http.Request) { w.WriteHeader(204) })
 
-	srv := &http.Server{Addr: r.cfg.UIListen, Handler: mux}
+	srv := &http.Server{
+		Addr:              r.cfg.UIListen,
+		Handler:           r.uiGuard(mux),
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 	go func() {
 		<-ctx.Done()
 		shut, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -46,6 +54,56 @@ func (r *Receiver) serveUI(ctx context.Context) error {
 		return nil
 	}
 	return err
+}
+
+// uiGuard blocks cross-site browser requests to the loopback-only console.
+// The console has no login, so a malicious web page must not be able to make
+// the browser POST to it (e.g. to add a mapping that listens on 0.0.0.0).
+func (r *Receiver) uiGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		// Reject DNS-rebinding requests when the console was bound to loopback.
+		if uiListenIsLoopback(r.cfg.UIListen) && !hostIsLoopback(req.Host) {
+			http.Error(w, "forbidden: bad Host", http.StatusForbidden)
+			return
+		}
+		if o := req.Header.Get("Origin"); o != "" {
+			u, err := url.Parse(o)
+			if err != nil || !strings.EqualFold(u.Host, req.Host) {
+				http.Error(w, "forbidden: cross-origin request", http.StatusForbidden)
+				return
+			}
+		}
+		if req.Method != http.MethodGet && !strings.HasPrefix(strings.ToLower(req.Header.Get("Content-Type")), "application/json") {
+			http.Error(w, "unsupported media type: use application/json", http.StatusUnsupportedMediaType)
+			return
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		next.ServeHTTP(w, req)
+	})
+}
+
+func uiListenIsLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
+}
+
+func hostIsLoopback(hostport string) bool {
+	host, _, err := net.SplitHostPort(hostport)
+	if err != nil {
+		host = hostport
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
 }
 
 func (r *Receiver) handleUIState(w http.ResponseWriter, req *http.Request) {
@@ -92,6 +150,7 @@ func (r *Receiver) handleUIRemoveMapping(w http.ResponseWriter, req *http.Reques
 func writeUIJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
 }

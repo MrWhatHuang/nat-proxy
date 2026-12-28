@@ -16,7 +16,7 @@
 | --- | --- | --- |
 | `server` | AWS（公网） | 监听 `:7000` 控制口与 `:9000` 管理口；保存 key；维护在线客户端 / 接收端；按 stream 做字节中继；管理 API + 页面 |
 | `client` | 内网主机 | 用 key 连到控制口；收到 `dial` 后连接 `target`，再开一条 data 连接并双向转发 |
-| `receiver` | 本地电脑 | 用 admin token 连控制口；`list` 看服务；`open` 建流；本地 `net.Listen` 一个端口接浏览器/ssh |
+| `receiver` | 本地电脑 | 用 receiver token 连控制口；`list` 看服务；`open` 建流；本地 `net.Listen` 一个端口接浏览器/ssh |
 
 ## 3. 连接与端口
 
@@ -24,9 +24,9 @@
 
 - **控制口** `--listen :7000`：所有连接都从这里进，第一行 JSON 的 `auth.role` 决定类型：
   - `client`：一个 key 一条长连接（控制通道）
-  - `receiver`：一条控制通道（admin token）
+  - `receiver`：一条控制通道（receiver token）
   - `data`：某个 stream 的数据通道（临时，用完即关）
-- **管理口** `--admin-listen :9000`：HTTP 管理页面 + JSON API。
+- **管理口** `--admin-listen 127.0.0.1:9000`：HTTP 管理页面 + JSON API（默认只绑 loopback）。
 
 所有连接都是 client / receiver → server 的**出站连接**。
 
@@ -132,18 +132,24 @@ receiver                 server                    client                 内网
 ```
 
 `<data-dir>/admin-token` 只在 `--admin-token` 未指定时自动生成（`adm_` + 24 随机字节 base64url）。
+`<data-dir>/receiver-token` 同理（`npr_` 前缀）。未配置 `--tls-cert/--tls-key` 时，首次启动还会在
+data-dir 生成自签证书 `tls-selfsigned.crt` / `tls-selfsigned.key`（`--insecure-plaintext` 可关闭 TLS）。
 
 ## 8. 安全模型
 
-- **admin token**：管理页 / admin API / receiver 认证共用。等于 root 权限，务必保管好，
-  管理页面只绑 127.0.0.1 并用 SSH 隧道访问。
+- **admin token**：只用于管理页 / admin API，等于 root 权限，务必保管好。管理页面默认只绑
+  127.0.0.1，用 SSH 隧道访问。
+- **receiver token (`npr_…`)**：只用于 receiver 认证（list / open），不能调用管理 API。
+  泄漏后删掉 `<data-dir>/receiver-token` 并重启即可换新。
 - **client key (`npk_…`)**：授权它名下的一组服务（各服务各自有 服务名 / 协议 / host:port）；`FindByToken` 只认 enabled 的 key。
   - 轮换：`POST /api/keys/{id}/rotate` 生成新 token 并立刻踢掉旧客户端（旧 token 不再能认证）。
   - 停用 / 删除：踢掉在线客户端；之后再连返回 `auth_err`。
 - **ticket**：每个 stream 随机 128-bit，只下发给对应的 receiver / client 两端；
   没有 ticket 的 data 连接直接被关。
-- **传输机密性**：协议本身不加密（除了握手 token 明文）。公网建议服务端开 `--tls-cert/--tls-key`，
-  客户端/接收端 `--tls`。绝不在生产用 `--tls-skip-verify`。
+- **传输机密性**：控制口默认 TLS（未配证书时自动生成自签证书；客户端用 `--tls-ca` 信任）。
+  `--insecure-plaintext` / `--tls=false` 仅限本机调试。绝不在生产用 `--tls-skip-verify`。
+- **信任边界**：服务目标（target）由服务端配置并下发给客户端 dial —— 服务端被入侵可在客户端
+  内网横向移动，服务端要单独保管。
 - **不做的事**：不是通用 HTTP 代理、不做域名路由 / 虚拟主机、不做用户系统、不限速。
   key 数 / 连接数多了要换更正式的方案（或加限流）。
 

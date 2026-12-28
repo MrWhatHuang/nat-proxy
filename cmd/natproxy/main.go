@@ -30,9 +30,9 @@ const usageText = `natproxy — 自建内网穿透 (HTTP / TCP)
   natproxy version
 
 示例:
-  natproxy server   --listen :7000 --admin-listen :9000 --data-dir /var/lib/natproxy
+  natproxy server   --listen :7000 --data-dir /var/lib/natproxy
   natproxy client   --server 1.2.3.4:7000 --key npk_xxxxxxxx
-  natproxy receiver --server 1.2.3.4:7000 --token adm_xxxxxxxx --ui 127.0.0.1:8686
+  natproxy receiver --server 1.2.3.4:7000 --token npr_xxxxxxxx --ui 127.0.0.1:8686
 
 每个子命令加 --help 查看全部参数。
 `
@@ -69,9 +69,9 @@ func signalContext() (context.Context, context.CancelFunc) {
 }
 
 func addTLSFlags(fs *flag.FlagSet) (enabled, skip *bool, ca *string, name *string) {
-	enabled = fs.Bool("tls", false, "连接服务端时使用 TLS（服务端需配置 --tls-cert/--tls-key）")
-	skip = fs.Bool("tls-skip-verify", false, "跳过 TLS 证书校验（自签证书时用，注意风险）")
-	ca = fs.String("tls-ca", "", "信任的 CA 证书文件（PEM）")
+	enabled = fs.Bool("tls", true, "连接服务端时使用 TLS（默认开启；仅本机明文调试才用 --tls=false）")
+	skip = fs.Bool("tls-skip-verify", false, "跳过 TLS 证书校验（仅临时测试用，生产请用 --tls-ca）")
+	ca = fs.String("tls-ca", "", "信任的 CA 证书文件（PEM；服务端自签证书可用 <data-dir>/tls-selfsigned.crt）")
 	name = fs.String("tls-server-name", "", "TLS SNI / 证书上的主机名（默认取 server 地址的主机部分）")
 	return
 }
@@ -91,18 +91,22 @@ func dialOptions(tlsOn, skip bool, ca, name string) wire.DialOptions {
 func runServer(args []string) error {
 	fs := flag.NewFlagSet("server", flag.ExitOnError)
 	listen := fs.String("listen", ":7000", "控制口监听地址：客户端 / 接收端的数据与控制连接")
-	adminListen := fs.String("admin-listen", ":9000", "管理页面 (HTTP) 监听地址")
+	adminListen := fs.String("admin-listen", "127.0.0.1:9000", "管理页面 (HTTP) 监听地址（默认只绑 loopback）")
 	adminToken := fs.String("admin-token", os.Getenv("NP_ADMIN_TOKEN"), "管理口令；留空则自动生成并保存到 <data-dir>/admin-token")
-	dataDir := fs.String("data-dir", "./data", "数据目录：keys.json 与 admin-token")
-	tlsCert := fs.String("tls-cert", "", "控制口 TLS 证书文件（PEM），与 --tls-key 同时提供才启用")
+	receiverToken := fs.String("receiver-token", os.Getenv("NP_RECEIVER_TOKEN"), "接收端口令（只读）；留空则自动生成并保存到 <data-dir>/receiver-token")
+	dataDir := fs.String("data-dir", "./data", "数据目录：keys.json、admin-token、receiver-token、自签证书")
+	tlsCert := fs.String("tls-cert", "", "控制口 TLS 证书文件（PEM），与 --tls-key 同时提供；不给则自动生成自签证书")
 	tlsKey := fs.String("tls-key", "", "控制口 TLS 私钥文件（PEM）")
+	insecurePlaintext := fs.Bool("insecure-plaintext", false, "关闭控制口 TLS（仅本机开发调试；生产勿用）")
 	adminCert := fs.String("admin-tls-cert", "", "管理页面 TLS 证书文件（可选）")
 	adminKey := fs.String("admin-tls-key", "", "管理页面 TLS 私钥文件（可选）")
 	_ = fs.Parse(args)
 
 	s, err := server.New(server.Config{
-		Listen: *listen, AdminListen: *adminListen, AdminToken: *adminToken, DataDir: *dataDir,
-		TLSCert: *tlsCert, TLSKey: *tlsKey, AdminTLSCert: *adminCert, AdminTLSKey: *adminKey,
+		Listen: *listen, AdminListen: *adminListen, AdminToken: *adminToken,
+		ReceiverToken: *receiverToken, DataDir: *dataDir,
+		TLSCert: *tlsCert, TLSKey: *tlsKey, InsecurePlaintext: *insecurePlaintext,
+		AdminTLSCert: *adminCert, AdminTLSKey: *adminKey,
 	})
 	if err != nil {
 		return err
@@ -143,7 +147,7 @@ func (m *mapFlags) Set(v string) error {
 func runReceiver(args []string) error {
 	fs := flag.NewFlagSet("receiver", flag.ExitOnError)
 	serverAddr := fs.String("server", os.Getenv("NP_SERVER"), "服务端控制口，例如 1.2.3.4:7000；也支持 https://域名/tunnel（HTTPS WebSocket 反代）")
-	token := fs.String("token", os.Getenv("NP_TOKEN"), "管理口令（与服务端 --admin-token 相同）")
+	token := fs.String("token", os.Getenv("NP_TOKEN"), "接收端口令（服务端 <data-dir>/receiver-token；不是 admin token）")
 	uiListen := fs.String("ui", "127.0.0.1:8686", "本地控制台监听地址；留空关闭")
 	listOnly := fs.Bool("list", false, "只列出服务端上的服务然后退出")
 	tlsOn, skip, ca, name := addTLSFlags(fs)
@@ -152,7 +156,7 @@ func runReceiver(args []string) error {
 	_ = fs.Parse(args)
 
 	if *serverAddr == "" || *token == "" {
-		return fmt.Errorf("必须提供 --server 和 --token\n\n  natproxy receiver --server 1.2.3.4:7000 --token adm_xxxx")
+		return fmt.Errorf("必须提供 --server 和 --token\n\n  natproxy receiver --server 1.2.3.4:7000 --token npr_xxxx")
 	}
 	cfg := receiver.Config{
 		Server: *serverAddr, Token: *token, UIListen: *uiListen,

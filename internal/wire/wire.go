@@ -23,6 +23,10 @@ import (
 // Version is the protocol/agent version reported on auth.
 const Version = "0.1.0"
 
+// MaxMessageSize 是一条控制消息（一行 JSON）允许的最大字节数。
+// 控制消息都很小；没有上限的话，未认证连接可以一直写不带换行的数据把内存打满。
+const MaxMessageSize = 1 << 20 // 1 MiB
+
 // Message is one unit of the control protocol. Only the fields relevant to
 // the message Type are populated; everything else stays empty via omitempty.
 type Message struct {
@@ -91,7 +95,7 @@ func NewConn(c net.Conn) *Conn {
 // ReadMessage reads the next JSON line. It is not safe to call concurrently.
 func (c *Conn) ReadMessage() (*Message, error) {
 	for {
-		line, err := c.R.ReadBytes('\n')
+		line, err := readLineLimited(c.R, MaxMessageSize)
 		if err != nil {
 			return nil, err
 		}
@@ -104,6 +108,25 @@ func (c *Conn) ReadMessage() (*Message, error) {
 			return nil, fmt.Errorf("wire: invalid message: %w", err)
 		}
 		return &m, nil
+	}
+}
+
+// readLineLimited reads one '\n'-terminated line without allowing the
+// accumulated buffer to grow past max bytes.
+func readLineLimited(r *bufio.Reader, max int) ([]byte, error) {
+	var out []byte
+	for {
+		frag, err := r.ReadSlice('\n')
+		out = append(out, frag...)
+		if len(out) > max {
+			return nil, fmt.Errorf("wire: control message exceeds %d bytes", max)
+		}
+		if err == nil {
+			return out, nil
+		}
+		if err != bufio.ErrBufferFull {
+			return nil, err
+		}
 	}
 }
 

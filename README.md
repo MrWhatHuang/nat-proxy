@@ -17,7 +17,7 @@
                 ┌──────────── 公网 AWS 服务器 ────────────┐
                 │            natproxy server              │
                 │   :7000  控制口（客户端 / 接收端连入）   │
-                │   :9000  管理页面（Key 管理 / 在线 / 流量）│
+                │ 127.0.0.1:9000  管理页面（Key 管理 / 在线 / 流量）│
                 └──────▲────────────────────────┬─────────┘
                 出站连接 │                        │ 出站连接
         ┌───────────────┴────────┐    ┌──────────▼───────────────┐
@@ -34,19 +34,28 @@
 
 ## 快速开始（本地 3 个终端先跑通）
 
+> 控制口默认走 TLS：首次启动会在 `./data/` 自动生成自签证书
+> `tls-selfsigned.crt` / `tls-selfsigned.key`，客户端 / 接收端用 `--tls-ca` 信任它。
+> 只在本机做明文调试时才用 server 的 `--insecure-plaintext` + client/receiver 的 `--tls=false`。
+>
+> 旧版升级：管理口默认收窄到 127.0.0.1；receiver 不再接受 admin token，改用 `receiver-token`。
+> 想保持旧的明文/旧 token 用法，要显式加 `--insecure-plaintext` / `--tls=false`。
+
 ```bash
-# 终端 1：服务端（会打印 admin token，也写入 ./data/admin-token）
-go run ./cmd/natproxy server --listen :7000 --admin-listen :9000 --data-dir ./data
+# 终端 1：服务端（首次启动会在 ./data/ 生成 TLS 自签证书、admin-token、receiver-token）
+go run ./cmd/natproxy server --listen :7000 --data-dir ./data
+# 管理页面默认只绑 127.0.0.1:9000。查看登录用的 admin token：
+cat ./data/admin-token
 
 # 浏览器打开 http://127.0.0.1:9000 ，输入 admin token 登录
 # → 新建密钥（key 名随意）→ 给它「＋ 添加服务」：服务名 web、协议 http、内网 IP 127.0.0.1、端口 8080
 #   （同一个 key 还能再挂一个 tcp 服务，比如 ssh；一个 key 可带多个服务）
 
 # 终端 2：客户端（填管理页面里生成的 npk_... key）
-go run ./cmd/natproxy client --server 127.0.0.1:7000 --key npk_xxxxxxxx
+go run ./cmd/natproxy client --server 127.0.0.1:7000 --key npk_xxxxxxxx --tls-ca ./data/tls-selfsigned.crt
 
-# 终端 3：接收端（token 用服务端打印的 admin token）
-go run ./cmd/natproxy receiver --server 127.0.0.1:7000 --token adm_xxxxxxxx --ui 127.0.0.1:8686
+# 终端 3：接收端（token 用 ./data/receiver-token —— 不是 admin token）
+go run ./cmd/natproxy receiver --server 127.0.0.1:7000 --token npr_xxxxxxxx --tls-ca ./data/tls-selfsigned.crt --ui 127.0.0.1:8686
 
 # 浏览器打开 http://127.0.0.1:8686 → 点「映射到本地」→ 得到本地地址：
 #   HTTP 服务：直接点链接   http://127.0.0.1:端口
@@ -57,10 +66,10 @@ go run ./cmd/natproxy receiver --server 127.0.0.1:7000 --token adm_xxxxxxxx --ui
 
 ```bash
 # 只查看服务端有哪些服务（在线的 / 离线的）
-go run ./cmd/natproxy receiver --server <ip>:7000 --token <admin-token> --list
+go run ./cmd/natproxy receiver --server <ip>:7000 --token <receiver-token> --tls-ca <ca.crt> --list
 
 # 启动即映射：web -> 127.0.0.1:18080，ssh -> 127.0.0.1:2222
-go run ./cmd/natproxy receiver --server <ip>:7000 --token <admin-token> \
+go run ./cmd/natproxy receiver --server <ip>:7000 --token <receiver-token> --tls-ca <ca.crt> \
   --map web=127.0.0.1:18080 --map ssh=127.0.0.1:2222 --ui ""
 ```
 
@@ -104,9 +113,10 @@ sudo cp deploy/natproxy-server.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now natproxy-server
 
-# 看日志 / 看 admin token
+# 看日志 / 看 admin token 和 receiver token
 sudo journalctl -u natproxy-server -f
 sudo cat /var/lib/natproxy/admin-token
+sudo cat /var/lib/natproxy/receiver-token
 ```
 
 `deploy/natproxy-server.service` 默认让管理页面**只监听 127.0.0.1:9000**，要用时从本地开一条 SSH 隧道：
@@ -126,9 +136,18 @@ ssh -N -L 9000:127.0.0.1:9000 ubuntu@<EC2公网IP>
 
 Ubuntu 如果开了 ufw：`sudo ufw allow 7000/tcp`。Amazon Linux 默认没有启用 firewalld，以安全组为准。
 
-### 5. 开启 TLS（建议，数据要过公网时）
+### 5. TLS（默认开启）
 
-服务端加 `--tls-cert` / `--tls-key`（同一个证书同时给控制口用）：
+控制口默认就走 TLS。不提供 `--tls-cert` / `--tls-key` 时，服务端首次启动会在 data-dir 自动生成
+自签证书 `tls-selfsigned.crt` / `tls-selfsigned.key`。客户端 / 接收端默认也用 TLS；自签证书用
+`--tls-ca` 信任（把证书文件拷到客户端机器）：
+
+```bash
+natproxy client   --server <ip>:7000 --key npk_xxx --tls-ca /path/tls-selfsigned.crt
+natproxy receiver --server <ip>:7000 --token npr_xxx --tls-ca /path/tls-selfsigned.crt
+```
+
+有域名建议换成正式证书，服务端加 `--tls-cert` / `--tls-key`（同一个证书同时给控制口用）：
 
 ```bash
 # 有域名：用 certbot 拿到 /etc/letsencrypt/live/…/fullchain.pem 和 privkey.pem
@@ -142,12 +161,8 @@ openssl req -x509 -newkey rsa:2048 -nodes -keyout /etc/natproxy/tls.key \
 sudo systemctl daemon-reload && sudo systemctl restart natproxy-server
 ```
 
-客户端 / 接收端加 `--tls`（自签证书再加 `--tls-skip-verify`，或用 `--tls-ca /path/ca.pem` 指定信任的 CA）：
-
-```bash
-natproxy client   --server <ip>:7000 --key npk_xxx --tls --tls-skip-verify
-natproxy receiver --server <ip>:7000 --token adm_xxx --tls --tls-skip-verify
-```
+只有本机调试才用 `--insecure-plaintext` 关掉控制口 TLS（同时 client / receiver 要加 `--tls=false`）；
+`--tls-skip-verify` 只用于临时测试，不要上生产。
 
 ### 5b. 走 443 的 WebSocket 隧道路径（安全组没放 7000 时用）
 
@@ -176,7 +191,7 @@ server {
 
 ```bash
 natproxy client   --server https://nat.example.com/tunnel --key npk_xxx
-natproxy receiver --server https://nat.example.com/tunnel --token adm_xxx --ui 127.0.0.1:8686
+natproxy receiver --server https://nat.example.com/tunnel --token npr_xxx --ui 127.0.0.1:8686
 ```
 
 `--server` 里带 `://` 就走 WebSocket，否则走原来的 host:port 直连。
@@ -201,16 +216,18 @@ sudo systemctl daemon-reload && sudo systemctl enable --now natproxy-client
 ### 服务端 `natproxy server`
 
 - `--listen :7000` — 控制口。客户端 / 接收端 / 数据流都走这个端口（握手第一行 JSON 区分角色）。
-- `--admin-listen :9000` — 管理页面 + JSON API。
-- `--data-dir ./data` — `keys.json`（密钥库）、`admin-token`（自动生成的管理口令）。
+- `--admin-listen 127.0.0.1:9000` — 管理页面 + JSON API（默认只绑 loopback）。
+- `--data-dir ./data` — `keys.json`（密钥库）、`admin-token`、`receiver-token`、`tls-selfsigned.crt/.key`。
 - `--admin-token` / 环境变量 `NP_ADMIN_TOKEN` — 管理口令；不给就自动生成并保存。
-- `--tls-cert/--tls-key` — 控制口 TLS；`--admin-tls-cert/--admin-tls-key` — 管理页面 TLS（可选）。
-- 启动后日志会打印控制口、管理页面 URL 和 admin token。
+- `--receiver-token` / 环境变量 `NP_RECEIVER_TOKEN` — 接收端口令（只能 list / open，不能调管理 API）；不给就自动生成并保存到 `receiver-token`。
+- `--tls-cert/--tls-key` — 控制口 TLS 证书；不给会自动生成 `tls-selfsigned.crt/.key` 并默认启用 TLS。
+  `--insecure-plaintext` 关闭控制口 TLS（仅本机调试）。`--admin-tls-cert/--admin-tls-key` — 管理页面 TLS（可选）。
+- 启动日志显示控制口、管理页面 URL 和 TLS 状态；**token 不打印到日志**，见 `admin-token` / `receiver-token` 文件。
 
 管理页面能做：新建 / 编辑 / 启用停用 / 删除 / 轮换密钥，给密钥增删改**多个服务**；看在线客户端、接收端、活跃流，累计上下行流量。
 一个密钥可以绑定多个服务，每个服务是：**服务名 + 协议（http/tcp）+ 内网 IP + 内网端口**。客户端只用同一个 key 上线，它下面的所有服务就都上线了。
 
-管理 API（除 `/api/health` 外都要 `X-Admin-Token` 头）：
+管理 API（除 `/api/health` 外都要 `X-Admin-Token` 头，或 `Authorization: Bearer <token>`；不接受 `?token=` 查询串）：
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -234,7 +251,7 @@ curl -H 'X-Admin-Token: adm_xxx' http://127.0.0.1:9000/api/overview
 
 - `--server <ip>:7000` — 服务端控制口
 - `--key npk_...` — 管理页面生成的 key（也可用环境变量 `NP_SERVER` / `NP_KEY`）
-- `--tls` 等 TLS 选项同上
+- `--tls` 默认开启（`--tls=false` 仅用于明文调试）；`--tls-ca <data-dir>/tls-selfsigned.crt` 信任服务端自签证书
 - 断线自动重连（1s → 2s → … 上限 30s）；收到服务端的 dial 指令才去连内网目标；**内网目标由服务端上的 key 配置决定**，客户端不需要也不应该自己配。
 
 **Windows 上运行客户端**：`make windows` 会生成 `dist/natproxy-windows-amd64.exe`（64 位 Windows；还有 `natproxy-windows-arm64.exe`）。把它复制到 Windows 上，在 PowerShell / CMD 里：
@@ -247,7 +264,7 @@ curl -H 'X-Admin-Token: adm_xxx' http://127.0.0.1:9000/api/overview
 
 ### 接收端 `natproxy receiver`
 
-- `--server <ip>:7000 --token <admin-token>` — 用管理口令登录服务端
+- `--server <ip>:7000 --token <receiver-token>` — 用接收端口令登录服务端（`data-dir/receiver-token`，**不是 admin token**）
 - `--ui 127.0.0.1:8686` — 本地控制台（默认只绑 loopback；`--ui ""` 关闭）
 - `--list` — 打印服务列表后退出
 - `--map 服务名=127.0.0.1:端口` — 启动即映射（可重复；端口写 0 自动分配）
@@ -263,10 +280,12 @@ curl -H 'X-Admin-Token: adm_xxx' http://127.0.0.1:9000/api/overview
 | flag | 默认 | 说明 |
 | --- | --- | --- |
 | `--listen` | `:7000` | 控制口监听地址 |
-| `--admin-listen` | `:9000` | 管理页面监听地址 |
+| `--admin-listen` | `127.0.0.1:9000` | 管理页面监听地址（默认 loopback） |
 | `--admin-token` | 自动生成 | 管理口令（或 `NP_ADMIN_TOKEN`） |
-| `--data-dir` | `./data` | keys.json、admin-token |
-| `--tls-cert`, `--tls-key` | 空 | 控制口 TLS |
+| `--receiver-token` | 自动生成 | 接收端口令（或 `NP_RECEIVER_TOKEN`） |
+| `--data-dir` | `./data` | keys.json、admin-token、receiver-token、自签证书 |
+| `--tls-cert`, `--tls-key` | 空 | 控制口 TLS；空则自动生成自签证书并启用 TLS |
+| `--insecure-plaintext` | false | 关闭控制口 TLS（仅本机调试） |
 | `--admin-tls-cert`, `--admin-tls-key` | 空 | 管理页 TLS |
 
 ### client
@@ -275,14 +294,16 @@ curl -H 'X-Admin-Token: adm_xxx' http://127.0.0.1:9000/api/overview
 | --- | --- |
 | `--server` | 服务端控制口 `host:port`（或 `NP_SERVER`） |
 | `--key` | 客户端 key `npk_...`（或 `NP_KEY`） |
-| `--tls` / `--tls-skip-verify` / `--tls-ca` / `--tls-server-name` | TLS 连接选项 |
+| `--tls` | 默认 true；明文调试用 `--tls=false` |
+| `--tls-ca` | 信任的 CA 文件（自签证书用 `<data-dir>/tls-selfsigned.crt`） |
+| `--tls-skip-verify` / `--tls-server-name` | 跳过证书校验（仅测试）/ 指定证书主机名 |
 
 ### receiver
 
 | flag | 默认 | 说明 |
 | --- | --- | --- |
 | `--server` | — | 服务端控制口 |
-| `--token` | — | 管理口令（或 `NP_TOKEN`） |
+| `--token` | — | 接收端口令（或 `NP_TOKEN`）；不是 admin token |
 | `--ui` | `127.0.0.1:8686` | 本地控制台地址；`""` 关闭 |
 | `--list` | false | 只列服务后退出 |
 | `--map` | — | `服务名=本地地址`，可重复 |
@@ -291,11 +312,13 @@ curl -H 'X-Admin-Token: adm_xxx' http://127.0.0.1:9000/api/overview
 
 ## 安全提示
 
-- **admin token 是最高权限**（能创建 / 修改任意 key）。默认让管理页面只绑 127.0.0.1 走 SSH 隧道；若要放公网（如 https 反代），务必用强随机 token 并只开 HTTPS。
+- **admin token 是最高权限**（能创建 / 修改任意 key）：只从 `<data-dir>/admin-token` 读，不进日志。管理页面默认只绑 127.0.0.1（SSH 隧道 / 本机访问）；不要把 `--admin-listen` 设成 `0.0.0.0`，若要放公网务必上 HTTPS。
+- **receiver token（`npr_`）只用于 receiver 角色**：能 list / open 服务，不能调用管理 API。它能看到所有服务名和内网目标；泄漏后删掉 `<data-dir>/receiver-token` 并重启（或用 `--receiver-token` 换一个）。
 - **key 就是客户端的凭证**：泄漏后对方可以顶替客户端上线。可在管理页面轮换（旧 key 立即失效）或停用 / 删除。
 - 一个 key 只能到达它名下已配置的那些内网服务（不是通用代理）；泄漏单个 key 的爆炸半径限于这些服务。
-- 数据在公网明文（协议本身不加密）：建议开启 `--tls-cert/--tls-key`；至少不要用 `--tls-skip-verify` 打生产。
-- `--data-dir` 的权限应为 700、`keys.json` 600（程序自己会这样建）。
+- **控制口默认就是 TLS**：没配证书时首次启动自动生成 `<data-dir>/tls-selfsigned.crt`，客户端 / 接收端用 `--tls-ca` 信任它。有域名 / 公网建议换正式证书（`--tls-cert/--tls-key`）。不要用 `--tls-skip-verify` 打生产；只有本机调试才用 `--insecure-plaintext`（客户端同时 `--tls=false`）。
+- **信任边界**：服务的内网目标（target）由服务端配置，服务端会让客户端去 dial 它 —— 服务端被入侵 / admin token 泄漏 = 可在该客户端所在内网横向移动。服务端要单独保管，只开必要服务。
+- `--data-dir` 的权限应为 700、`keys.json` / `admin-token` / `receiver-token` / 私钥 600（程序自己会这样建）。
 - 不要把 `--listen` 端口给无关的系统；只在安全组放行需要的人。
 - 仅用于自己拥有 / 获授权的设备与网络。
 
