@@ -1,0 +1,16 @@
+.git
+.github
+bin
+dist
+data
+rust
+e2e
+docs
+scripts
+*.md
+*.log
+*.pem
+*.key
+*.crt
+*.env
+.DS_Store

@@ -1,0 +1,43 @@
+# natproxy server (docker compose)
+#
+#   cd deploy && docker compose up -d
+#
+# 端口：7000 控制口对公网；9000 管理页只绑宿主 127.0.0.1（用 SSH 隧道访问）。
+# 数据：named volume natproxy-data 挂到 /data（keys.json、admin-token、receiver-token、自签证书）。
+# 镜像由 .github/workflows/docker.yml 自动构建推到 GHCR，可用 NATPROXY_IMAGE 覆盖。
+
+services:
+  natproxy:
+    image: ${NATPROXY_IMAGE:-ghcr.io/mrwhathuang/nat-proxy:latest}
+    container_name: natproxy
+    restart: unless-stopped
+    ports:
+      - "7000:7000"
+      - "127.0.0.1:9000:9000"
+    volumes:
+      - natproxy-data:/data
+
+    # 想固定 token 就取消注释（不设则自动生成到 /data/admin-token 和 /data/receiver-token）：
+    # environment:
+    #   NP_ADMIN_TOKEN: change-me
+    #   NP_RECEIVER_TOKEN: change-me
+
+    # 用正式证书（自签证书是默认的）时挂载并覆盖命令：
+    # volumes:
+    #   - ./tls.crt:/certs/tls.crt:ro
+    #   - ./tls.key:/certs/tls.key:ro
+    # command:
+    #   - server
+    #   - --listen
+    #   - ":7000"
+    #   - --admin-listen
+    #   - ":9000"
+    #   - --data-dir
+    #   - /data
+    #   - --tls-cert
+    #   - /certs/tls.crt
+    #   - --tls-key
+    #   - /certs/tls.key
+
+volumes:
+  natproxy-data:

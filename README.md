@@ -75,7 +75,86 @@ go run ./cmd/natproxy receiver --server <ip>:7000 --token <receiver-token> --tls
 
 ---
 
-## 部署到 AWS Linux 服务器
+## 用 Docker 部署（推荐）
+
+仓库自带 [`Dockerfile`](Dockerfile)：一个多阶段构建的 `natproxy server` 镜像（distroless，`linux/amd64` + `linux/arm64`）。
+GitHub Actions 工作流 [`.github/workflows/docker.yml`](.github/workflows/docker.yml) 会在 push `main`
+（以及 push `v*` tag）时自动构建并推送到 GitHub Container Registry：
+
+| 触发 | 镜像 tag |
+| --- | --- |
+| push `main` | `latest`、`main`、`sha-<短commit>` |
+| push tag `v0.1.0` | `0.1.0`、`0.1`、`v0.1.0`、`sha-…` |
+| 手动 `workflow_dispatch` | `latest` 等（按当前分支） |
+
+镜像地址：`ghcr.io/mrwhathuang/nat-proxy:latest`（GHCR 的镜像名必须小写）。
+
+### 1. 直接 docker run
+
+```bash
+docker run -d --name natproxy --restart unless-stopped \
+  -p 7000:7000 \
+  -p 127.0.0.1:9000:9000 \
+  -v natproxy-data:/data \
+  ghcr.io/mrwhathuang/nat-proxy:latest
+```
+
+镜像的 ENTRYPOINT 是 `natproxy`，默认参数是
+`server --listen :7000 --admin-listen :9000 --data-dir /data`。端口说明：
+
+- `-p 7000:7000` — 控制口，客户端 / 接收端要连（安全组放开 7000）；
+- `-p 127.0.0.1:9000:9000` — 管理页面，**只绑宿主机 loopback**。从本地开 SSH 隧道访问：
+  `ssh -N -L 9000:127.0.0.1:9000 ubuntu@<服务器>` → 浏览器开 http://127.0.0.1:9000。**不要**写成 `-p 9000:9000` 对公网开放；
+- `-v natproxy-data:/data` — `keys.json`、`admin-token`、`receiver-token`、`tls-selfsigned.crt/.key` 都在 `/data`，不挂 volume 重建容器会丢。
+
+镜像是 distroless（没有 shell），取文件用 `docker cp`：
+
+```bash
+docker cp natproxy:/data/admin-token ./admin-token           # 管理页面登录用
+docker cp natproxy:/data/receiver-token ./receiver-token     # 接收端口令
+docker cp natproxy:/data/tls-selfsigned.crt ./tls-selfsigned.crt   # 客户端 / 接收端 --tls-ca 信任的自签证书
+```
+
+也可以不用自签证书：把证书挂进容器，并在镜像名后重写命令：
+
+```bash
+docker run -d --name natproxy --restart unless-stopped \
+  -p 7000:7000 -p 127.0.0.1:9000:9000 -v natproxy-data:/data \
+  -v /etc/natproxy/tls.crt:/certs/tls.crt:ro -v /etc/natproxy/tls.key:/certs/tls.key:ro \
+  ghcr.io/mrwhathuang/nat-proxy:latest \
+  server --listen :7000 --admin-listen :9000 --data-dir /data \
+  --tls-cert /certs/tls.crt --tls-key /certs/tls.key
+```
+
+想固定 token（而不是自动生成）就加 `-e NP_ADMIN_TOKEN=... -e NP_RECEIVER_TOKEN=...`。
+
+### 2. docker compose
+
+[`deploy/docker-compose.yml`](deploy/docker-compose.yml) 已写好同样的端口 / volume 约定：
+
+```bash
+cd deploy && docker compose up -d
+docker compose logs -f natproxy
+docker compose down                  # 数据在 natproxy-data volume 里，不会丢
+```
+
+升级：`docker compose pull && docker compose up -d`。
+
+### 3. 自己构建 / 维护者提示
+
+```bash
+docker build -t natproxy .
+docker buildx build --platform linux/amd64,linux/arm64 -t natproxy .
+```
+
+第一次 Actions 成功后，GHCR 的 package 可能还是 private，需要到仓库
+**Packages → nat-proxy → Package settings → Change visibility → Public**（否则别人 `docker pull` 要登录）。
+workflow 用内置 `GITHUB_TOKEN` 登录，已声明 `packages: write`。触发方式：push 到 `main` 自动出 `latest`，
+push `v*` tag 自动出版本号，或在 Actions 页面手动运行 `Docker` workflow。
+
+---
+
+## 部署到 AWS Linux 服务器（二进制 + systemd）
 
 ### 1. 交叉编译（在你自己的电脑上）
 
@@ -340,8 +419,9 @@ internal/wire/         换行 JSON 协议、token 生成、双向 Pipe、TLS 拨
 internal/server/       服务端：store(keys.json)、hub、流中继、管理 API、管理页面(admin.html)
 internal/client/       客户端
 internal/receiver/     接收端（含本地控制台 ui.html）
-deploy/                systemd unit + 环境变量示例
+deploy/                systemd unit + 环境变量示例 + docker-compose.yml
 docs/DESIGN.md         协议与设计说明
+Dockerfile             natproxy server 镜像（.github/workflows/docker.yml 自动构建到 GHCR）
 ```
 
 更多设计细节见 [docs/DESIGN.md](docs/DESIGN.md)。
