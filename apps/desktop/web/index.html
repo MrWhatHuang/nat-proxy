@@ -4,6 +4,12 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>natproxy</title>
+<script>
+  // 平台标记需要在样式生效前加上，避免窗口按钮从右侧跳到左侧。
+  if (/mac|darwin/i.test((navigator.platform || '') + ' ' + (navigator.userAgent || ''))) {
+    document.documentElement.classList.add('macos');
+  }
+</script>
 <style>
   :root {
     --bg:#0b1220; --sidebar:#0d1626; --panel:#111a2b; --panel2:#16233a; --line:#23324c; --line-soft:#1a2940;
@@ -42,17 +48,24 @@
   .tb-btn.close:hover { background:#c0392b; color:#fff; }
   .tb-btn svg { width:14px; height:14px; }
 
+  /* ---- macOS: traffic-light window buttons on the top-left ---- */
+  html.macos .tb-controls { order:-1; margin-right:12px; gap:8px; }
+  html.macos .tb-btn { width:12px; height:12px; border-radius:50%; padding:0; flex:0 0 auto; }
+  html.macos #win-close { order:1; background:#ff5f57; }
+  html.macos #win-min { order:2; background:#ffbd2e; }
+  html.macos #win-max { order:3; background:#28c840; }
+  html.macos .tb-btn svg { width:8px; height:8px; stroke-width:3.2; color:rgba(0,0,0,.6); opacity:0; }
+  html.macos .tb-controls:hover .tb-btn svg { opacity:1; }
+  html.macos.win-blurred #win-close,
+  html.macos.win-blurred #win-min,
+  html.macos.win-blurred #win-max { background:#4b5563; }
+
   /* ---- layout ---- */
   .app { flex:1; display:flex; min-height:0; }
   .sidebar {
     width: 214px; flex:0 0 214px; background: linear-gradient(180deg,#101b2e,#0c1524);
     border-right:1px solid var(--line); display:flex; flex-direction:column; padding:14px 10px;
   }
-  .brand { display:flex; align-items:center; gap:10px; padding:4px 8px 16px; }
-  .brand .logo { width:32px; height:32px; border-radius:9px; display:grid; place-items:center;
-    background:linear-gradient(135deg,#0ea5e9,#6366f1); color:#fff; box-shadow:0 8px 20px rgba(14,165,233,.24); }
-  .brand .name { font-size:15px; font-weight:700; }
-  .brand .name small { display:block; font-size:10.5px; color:var(--muted); font-weight:400; }
   .nav { display:grid; gap:4px; }
   .nav-label { padding:8px 10px 4px; font-size:10px; color:#5e718c; letter-spacing:.1em; }
   .nav-item { display:flex; align-items:center; gap:10px; padding:9px 11px; border-radius:9px;
@@ -142,9 +155,13 @@
   .conn-card { background:var(--panel); border:1px solid var(--line); border-radius:13px; overflow:hidden; }
   .conn-head { padding:13px 15px; border-bottom:1px solid var(--line); display:flex; align-items:center; justify-content:space-between; gap:10px; }
   .conn-body { padding:14px 15px; display:grid; gap:12px; }
-  .key-row { display:grid; grid-template-columns: 1fr 1.4fr auto auto; gap:8px; align-items:end;
+  .key-row { display:grid; grid-template-columns: 1fr 1.4fr auto auto auto; gap:8px; align-items:center;
     padding:10px; border:1px solid var(--line-soft); border-radius:9px; background:#0e182a; }
-  .key-row .del { align-self:center; }
+  .key-row > div { display:flex; flex-direction:column; gap:5px; min-width:0; }
+  .key-name { height:34px; display:flex; align-items:center; padding:0 10px; border:1px solid transparent;
+    border-radius:8px; background:#0c1628; font-size:12.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .key-col .key-col-val { height:34px; display:flex; align-items:center; }
+  .key-actions { flex-direction:row !important; align-items:center !important; gap:6px !important; }
   @media (max-width: 760px) { .key-row { grid-template-columns:1fr; } .grid2 { grid-template-columns:1fr; } }
 
   #toast { position:fixed; right:18px; bottom:18px; display:grid; gap:8px; z-index:80; }
@@ -174,19 +191,13 @@
 
   <div class="app">
     <aside class="sidebar">
-      <div class="brand">
-        <div class="logo">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h18M12 3c2.7 2.5 4.2 5.6 4.2 9s-1.5 6.5-4.2 9c-2.7-2.5-4.2-5.6-4.2-9S9.3 5.5 12 3z"></path></svg>
-        </div>
-        <div class="name">NAT Proxy<small>桌面客户端</small></div>
-      </div>
       <nav class="nav">
         <div class="nav-label">工作区</div>
-        <button class="nav-item" data-route="receiver">
+        <button class="nav-item hidden" id="nav-receiver" data-route="receiver">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"></rect><path d="M8 21h8M12 17v4"></path></svg>
           <span>接收端</span>
         </button>
-        <button class="nav-item" data-route="sender">
+        <button class="nav-item hidden" id="nav-sender" data-route="sender">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"></path></svg>
           <span>发送端</span>
         </button>
@@ -275,6 +286,12 @@
     $('#win-min').addEventListener('click', () => w.minimize());
     $('#win-max').addEventListener('click', () => w.toggleMaximize());
     $('#win-close').addEventListener('click', () => w.close());
+    // macOS：窗口失焦时红绿灯按钮变灰（与系统行为一致）。
+    if (document.documentElement.classList.contains('macos') && typeof w.onFocusChanged === 'function') {
+      Promise.resolve(w.onFocusChanged(({ payload }) => {
+        document.documentElement.classList.toggle('win-blurred', !payload);
+      })).catch(() => {});
+    }
   } else {
     ['win-min','win-max','win-close'].forEach((id)=>{ const b=$('#'+id); if(b) b.style.display='none'; });
   }
@@ -285,8 +302,23 @@
     sender: { title:'发送端', sub:'把本机内网服务代理到服务端' },
     settings: { title:'设置', sub:'服务端地址、密钥与连接管理' }
   };
+  const hasApprovedRole = (role) => statuses.some((s) => s.role === role);
+  function defaultRoute() {
+    if (hasApprovedRole('receiver')) return 'receiver';
+    if (hasApprovedRole('client')) return 'sender';
+    return 'settings';
+  }
+  function canShowRoute(r) {
+    if (r === 'receiver') return hasApprovedRole('receiver');
+    if (r === 'sender') return hasApprovedRole('client');
+    return r === 'settings';
+  }
+  function updateNavVisibility() {
+    $('#nav-receiver').classList.toggle('hidden', !hasApprovedRole('receiver'));
+    $('#nav-sender').classList.toggle('hidden', !hasApprovedRole('client'));
+  }
   function setRoute(r) {
-    if (!ROUTES[r]) r = 'receiver';
+    if (!ROUTES[r] || !canShowRoute(r)) r = defaultRoute();
     route = r;
     $$('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.route === r));
     $('#page-title').textContent = ROUTES[r].title;
@@ -304,7 +336,12 @@
   }
   async function persist() {
     if (!invoke) return;
-    try { config = await invoke('save_config_cmd', { config }); } catch (e) { toast(errMsg(e), true); }
+    // Send a deep copy so the backend's id-assignment never mutates the object
+    // the user is still editing (which would break data-conn/data-key indices).
+    const snapshot = JSON.parse(JSON.stringify(config));
+    try {
+      config = await invoke('save_config_cmd', { config: snapshot });
+    } catch (e) { toast(errMsg(e), true); }
   }
   function hasConfig() {
     return (config.connections || []).some((c) => (c.server || '').trim() && (c.keys || []).some((k) => (k.key || '').trim()));
@@ -321,11 +358,19 @@
           const services = await invoke('receiver_services', { connId: st.conn_id, keyId: st.key_id });
           const mappings = await invoke('receiver_mappings', { connId: st.conn_id, keyId: st.key_id });
           next[sk(st.conn_id, st.key_id)] = { services, mappings };
+          // 服务端下发的服务里带密钥名，接收端用它补齐名称
+          if (!st.key_name && services && services.length && services[0].key_name) {
+            st.key_name = services[0].key_name;
+          }
         } catch (e) { next[sk(st.conn_id, st.key_id)] = { services: [], mappings: [] }; }
       }
     }
     receiverData = next;
-    render();
+    renderGlobal();
+    if (!canShowRoute(route)) { setRoute(defaultRoute()); return; }
+    if (route === 'receiver') renderReceiver();
+    else if (route === 'sender') renderSender();
+    else renderSettingsIfIdle();
   }
 
   function connName(id) {
@@ -346,7 +391,20 @@
     else renderSettings();
   }
 
+  // Render the settings page only when needed. Rebuilding the settings DOM
+  // while the user is typing would steal focus from the inputs, so the
+  // periodic status refresh must not re-render it. Callers that change the
+  // config structure (add/remove connection or key) call renderSettings()
+  // explicitly.
+  function renderSettingsIfIdle() {
+    if (route !== 'settings') return;
+    const active = document.activeElement;
+    if (active && active.closest && active.closest('#conn-list')) return; // user is typing
+    renderSettings();
+  }
+
   function renderGlobal() {
+    updateNavVisibility();
     const online = statuses.filter((s) => s.state === 'online').length;
     const pending = statuses.filter((s) => s.state === 'pending').length;
     $('#global-dot').className = 'dot ' + (online > 0 ? 'ok' : (pending > 0 ? 'warn' : ''));
@@ -427,12 +485,32 @@
     host.innerHTML = config.connections.map((c, ci) => {
       const keys = (c.keys || []).map((k, ki) => {
         const st = statuses.find((s) => s.conn_id === c.id && s.key_id === k.id);
-        const badge = st ? ('<span class="badge ' + (st.state === 'online' ? 'on' : (st.state === 'pending' ? 'warn' : 'off')) + '">' + esc(roleLabel(st.role) + ' · ' + stateLabel(st.state)) + '</span>') : '';
+        // 连接类型：已分配角色才显示发送端/接收端，否则 —
+        const roleCell = (st && st.role)
+          ? '<span class="badge ' + (st.role === 'client' ? 'accent' : 'purple') + '">' + esc(roleLabel(st.role)) + '</span>'
+          : '<span class="muted">—</span>';
+        // 状态：未提交 / 待审批 / 在线 / 连接中 / 异常 / 已拒绝
+        const stateVal = st ? st.state : 'idle';
+        const stateCls = stateVal === 'online' ? 'on' : (stateVal === 'pending' || stateVal === 'connecting' || stateVal === 'registering' ? 'warn' : (stateVal === 'error' || stateVal === 'denied' ? 'off' : 'off'));
+        const stateCell = '<span class="badge ' + stateCls + '">' + esc(stateLabel(stateVal)) + '</span>';
+        // 三态按钮：未提交=提交审批；已提交未分配=刷新；已分配=下线
+        let btnAct, btnLabel, btnCls;
+        if (st && st.role) { btnAct = 'key-disconnect'; btnLabel = '下线'; btnCls = 'sm danger'; }
+        else if (st) { btnAct = 'key-refresh'; btnLabel = '刷新'; btnCls = 'sm'; }
+        else { btnAct = 'key-connect'; btnLabel = '提交审批'; btnCls = 'sm primary'; }
+        const rowErr = (st && st.error) ? '<div class="formerr" style="margin-top:4px">' + esc(st.error) + '</div>' : '';
+        // 密钥名：审批通过后从服务端拉取展示；未通过前显示占位
+        const nameCell = (st && st.key_name)
+          ? '<div class="key-name" title="服务端密钥名">' + esc(st.key_name) + '</div>'
+          : '<div class="key-name muted">审批通过后显示</div>';
         return '<div class="key-row">' +
-          '<div><label>备注</label><input data-conn="' + ci + '" data-key="' + ki + '" data-field="note" value="' + esc(k.note || '') + '" placeholder="例如：公司电脑"></div>' +
+          '<div><label>密钥名</label>' + nameCell + '</div>' +
           '<div><label>密钥（npk_…）</label><input data-conn="' + ci + '" data-key="' + ki + '" data-field="key" value="' + esc(k.key || '') + '" placeholder="npk_xxxxxxxx"></div>' +
-          '<div style="align-self:center">' + badge + '</div>' +
-          '<div class="del"><button class="sm danger" data-act="del-key" data-conn="' + ci + '" data-key="' + ki + '">删除</button></div>' +
+          '<div class="key-col"><label>连接类型</label><div class="key-col-val">' + roleCell + '</div></div>' +
+          '<div class="key-col"><label>状态</label><div class="key-col-val">' + stateCell + '</div></div>' +
+          '<div class="key-actions"><button class="' + btnCls + '" data-act="' + btnAct + '" data-conn="' + ci + '" data-key="' + ki + '">' + btnLabel + '</button> ' +
+            '<button class="sm danger" data-act="del-key" data-conn="' + ci + '" data-key="' + ki + '">删除</button></div>' +
+          rowErr +
         '</div>';
       }).join('');
       return '<div class="conn-card">' +
@@ -501,14 +579,59 @@
         await refreshStatus();
       } else if (act === 'add-key') {
         const c = config.connections[Number(ci)];
+        // 同一服务端下已存在空密钥行时不再新增，避免重复添加
+        if ((c.keys || []).some(function (k) { return !(k.key || '').trim(); })) {
+          toast('请先填写已有密钥，或删除空行后再添加', true);
+          return;
+        }
         c.keys.push({ id: '', key: '', note: '', enabled: true });
         await persist(); renderSettings();
+      } else if (act === 'key-connect') {
+        // Persist first so the key gets an id, then start this single key.
+        await persist();
+        const c = config.connections[Number(ci)];
+        const k = c && c.keys[Number(el.dataset.key)];
+        if (!k) return;
+        if (!(c.server || '').trim()) { toast('请先填写服务端地址', true); return; }
+        if (!(k.key || '').trim()) { toast('请先填写密钥', true); return; }
+        try {
+          await invoke('start_key', { connId: c.id, keyId: k.id });
+          toast('已提交上报，等待服务端审批');
+        } catch (e) { toast(errMsg(e), true); }
+        await refreshStatus();
+      } else if (act === 'key-refresh') {
+        // Already submitted (pending / no role yet): re-send the report so the
+        // latest approval state is picked up.
+        const c = config.connections[Number(ci)];
+        const k = c && c.keys[Number(el.dataset.key)];
+        if (!k) return;
+        try {
+          await invoke('stop_key_cmd', { connId: c.id, keyId: k.id });
+          await invoke('start_key', { connId: c.id, keyId: k.id });
+          toast('已刷新，正在获取最新审批状态');
+        } catch (e) { toast(errMsg(e), true); }
+        await refreshStatus();
+      } else if (act === 'key-disconnect') {
+        // Approved and connected: take it offline.
+        const c = config.connections[Number(ci)];
+        const k = c && c.keys[Number(el.dataset.key)];
+        if (!k) return;
+        try {
+          await invoke('stop_key_cmd', { connId: c.id, keyId: k.id });
+          toast('已下线');
+        } catch (e) { toast(errMsg(e), true); }
+        await refreshStatus();
       } else if (act === 'del-key') {
         const c = config.connections[Number(ci)];
+        const k = c && c.keys[Number(el.dataset.key)];
+        // stop the runtime session first so it doesn't linger
+        if (k && k.id) { try { await invoke('stop_key_cmd', { connId: c.id, keyId: k.id }); } catch (e) {} }
         c.keys.splice(Number(el.dataset.key), 1);
         await persist(); renderSettings();
       } else if (act === 'del-conn') {
         if (!confirm('删除这个服务端连接？')) return;
+        const c = config.connections[Number(ci)];
+        if (c) { for (const k of (c.keys || [])) { if (k.id) { try { await invoke('stop_key_cmd', { connId: c.id, keyId: k.id }); } catch (e) {} } } }
         config.connections.splice(Number(ci), 1);
         await persist(); renderSettings();
       }
@@ -526,7 +649,23 @@
   document.addEventListener('focusout', async (ev) => {
     const el = ev.target;
     if (el.getAttribute && el.getAttribute('data-conn') != null) {
-      await persist();
+      // 同一服务端下不允许重复密钥：输入密钥时先本地校验
+      if (el.getAttribute('data-field') === 'key') {
+        const ci = Number(el.getAttribute('data-conn'));
+        const ki = Number(el.getAttribute('data-key'));
+        const c = config.connections[ci];
+        const v = (el.value || '').trim();
+        if (c && v) {
+          const dup = (c.keys || []).some(function (k, i) { return i !== ki && (k.key || '').trim() === v; });
+          if (dup) {
+            toast('同一个服务端下不能添加重复的密钥', true);
+            el.value = (c.keys[ki] && c.keys[ki].key) || '';
+            el.focus();
+            return;
+          }
+        }
+      }
+      await persist(); // persist only; never re-render here (would steal focus)
     }
   });
 
@@ -552,12 +691,14 @@
     if (!hasConfig()) {
       setRoute('settings');
       $('#settings-notice-text').innerHTML = '<strong>首次使用</strong>：请先添加一个服务端地址和密钥。保存后客户端会把本机信息上报给服务端，需在服务端后台「设备审批」里把它分配为发送端或接收端。';
+      await refreshStatus();
     } else {
-      setRoute('receiver');
+      setRoute(defaultRoute());
       // auto-start configured keys
       try { await invoke('start_all'); } catch (e) {}
+      await refreshStatus();
+      setRoute(defaultRoute());
     }
-    await refreshStatus();
     timer = setInterval(refreshStatus, 2000);
   }
   boot();

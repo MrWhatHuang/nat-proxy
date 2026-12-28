@@ -11,16 +11,19 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use natproxy_core::client::{run_client, ClientConfig, SenderStatus};
-use natproxy_core::device::{wait_for_approval, DeviceInfo, DeviceRole};
+use natproxy_core::device::{register_once, wait_for_approval, DeviceInfo, DeviceRole, Registration};
 use natproxy_core::receiver::{MappingInfo, Receiver, ReceiverConfig};
 use natproxy_core::transport::DialOptions;
 use natproxy_core::wire::ServiceInfo;
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, State, WindowEvent};
 use tokio_util::sync::CancellationToken;
 
 // --- persisted config -------------------------------------------------------
@@ -126,6 +129,11 @@ pub struct AppState {
     config: Mutex<AppConfig>,
     /// runtime sessions keyed by "connID/keyID"
     sessions: Mutex<BTreeMap<String, Session>>,
+    /// set by the tray menu's "完全退出" so the window close handler lets the
+    /// window close instead of hiding it back into the tray
+    quitting: AtomicBool,
+    /// app handle, so a kicked session can quit the whole process
+    app: Mutex<Option<tauri::AppHandle>>,
 }
 
 struct Session {
@@ -136,6 +144,8 @@ struct Session {
     role: Arc<Mutex<Option<DeviceRole>>>,
     /// last error / status text for the UI
     last_error: Arc<Mutex<Option<String>>>,
+    /// set when the server force-offlined this session (kicked)
+    kicked: Arc<AtomicBool>,
 }
 
 fn dial_options(tls_ca: Option<String>, tls_skip_verify: bool) -> DialOptions {
@@ -190,6 +200,18 @@ fn save_config_cmd(state: State<'_, AppState>, config: AppConfig) -> Result<AppC
                 k.id = new_id("k_");
             }
         }
+        // A single server must not contain the same key twice.
+        let mut seen: Vec<String> = Vec::new();
+        for k in c.keys.iter() {
+            let v = k.key.trim();
+            if v.is_empty() {
+                continue;
+            }
+            if seen.iter().any(|s| s == v) {
+                return Err(format!("同一个服务端下不能添加重复的密钥：{}", v));
+            }
+            seen.push(v.to_string());
+        }
     }
     save_config(&cfg)?;
     *state.config.lock().unwrap() = cfg.clone();
@@ -203,6 +225,7 @@ struct KeyStatus {
     conn_id: String,
     key_id: String,
     key_masked: String,
+    key_name: Option<String>, // pulled from the server once approved
     role: Option<String>,
     state: String, // idle | registering | pending | connecting | online | error | denied
     error: Option<String>,
@@ -246,16 +269,18 @@ fn spawn_key(
     let cancel = CancellationToken::new();
     let role_slot: Arc<Mutex<Option<DeviceRole>>> = Arc::new(Mutex::new(None));
     let err_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let kicked_slot: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
     let sender_status: Arc<SenderStatus> = Arc::new(SenderStatus::default());
 
     let rx_slot: Arc<tokio::sync::Mutex<Option<Receiver>>> =
         Arc::new(tokio::sync::Mutex::new(None));
-    let (role_slot2, err_slot2, sender2, cancel2, rx_slot2) = (
+    let (role_slot2, err_slot2, sender2, cancel2, rx_slot2, kicked2) = (
         role_slot.clone(),
         err_slot.clone(),
         sender_status.clone(),
         cancel.clone(),
         rx_slot.clone(),
+        kicked_slot.clone(),
     );
     let server2 = server.clone();
     let keyval2 = keyval.clone();
@@ -266,7 +291,11 @@ fn spawn_key(
         let role = match wait_for_approval(&server2, &keyval2, &info2, &dial2, &cancel2).await {
             Ok(r) => r,
             Err(e) => {
-                *err_slot2.lock().unwrap() = Some(format!("{e:#}"));
+                let msg = format!("{e:#}");
+                if msg.contains("kicked") {
+                    kicked2.store(true, Ordering::SeqCst);
+                }
+                *err_slot2.lock().unwrap() = Some(msg);
                 return;
             }
         };
@@ -284,7 +313,11 @@ fn spawn_key(
                     status: Some(sender2.clone()),
                 };
                 if let Err(e) = run_client(cfg, cancel2.clone()).await {
-                    *err_slot2.lock().unwrap() = Some(format!("{e:#}"));
+                    let msg = format!("{e:#}");
+                    if msg.contains("kicked") {
+                        kicked2.store(true, Ordering::SeqCst);
+                    }
+                    *err_slot2.lock().unwrap() = Some(msg);
                 }
             }
             DeviceRole::Receiver => {
@@ -298,7 +331,11 @@ fn spawn_key(
                 });
                 *rx_slot2.lock().await = Some(rx.clone());
                 if let Err(e) = rx.run(cancel2.clone()).await {
-                    *err_slot2.lock().unwrap() = Some(format!("{e:#}"));
+                    let msg = format!("{e:#}");
+                    if msg.contains("kicked") {
+                        kicked2.store(true, Ordering::SeqCst);
+                    }
+                    *err_slot2.lock().unwrap() = Some(msg);
                 }
             }
         }
@@ -310,6 +347,7 @@ fn spawn_key(
         sender_status: Some(sender_status),
         role: role_slot,
         last_error: err_slot,
+        kicked: kicked_slot,
     };
     state.sessions.lock().unwrap().insert(sk, session);
     Ok(())
@@ -335,6 +373,28 @@ fn start_key(state: State<'_, AppState>, conn_id: String, key_id: String) -> Res
         .iter()
         .find(|k| k.id == key_id)
         .ok_or_else(|| "密钥不存在".to_string())?;
+    // Refuse to submit a key that the server does not know (or has disabled):
+    // one quick device registration tells us before we start a session.
+    let server = conn.server.trim().to_string();
+    let keyval = key.key.trim().to_string();
+    if server.is_empty() {
+        return Err("服务端地址为空".into());
+    }
+    if keyval.is_empty() {
+        return Err("密钥为空".into());
+    }
+    let dial = dial_options(conn.tls_ca.clone(), conn.tls_skip_verify);
+    let info = DeviceInfo::local();
+    let check = tauri::async_runtime::block_on(async { register_once(&server, &keyval, &info, &dial).await });
+    match check {
+        Ok(Registration::Denied { reason, .. }) => {
+            return Err(format!("服务端不存在或已停用该密钥：{reason}"));
+        }
+        Ok(_) => {}
+        Err(e) => {
+            return Err(format!("无法连接服务端校验密钥：{e:#}"));
+        }
+    }
     spawn_key(&state, conn, key)
 }
 
@@ -382,6 +442,23 @@ async fn key_status(state: State<'_, AppState>) -> Result<Vec<KeyStatus>, String
             })
             .collect()
     };
+    // If any session was force-offlined by the server, quit the whole process.
+    let kicked = {
+        let guard = state.sessions.lock().unwrap();
+        guard.values().any(|s| {
+            s.kicked.load(Ordering::SeqCst)
+                || s.sender_status
+                    .as_ref()
+                    .map(|st| st.snapshot().kicked)
+                    .unwrap_or(false)
+        })
+    };
+    if kicked {
+        if let Some(app) = state.app.lock().unwrap().clone() {
+            state.quitting.store(true, Ordering::SeqCst);
+            app.exit(0);
+        }
+    }
     let mut out = Vec::new();
     for conn in cfg.connections.iter() {
         for key in conn.keys.iter() {
@@ -391,6 +468,7 @@ async fn key_status(state: State<'_, AppState>) -> Result<Vec<KeyStatus>, String
                 conn_id: conn.id.clone(),
                 key_id: key.id.clone(),
                 key_masked: mask_key(&key.key),
+                key_name: None,
                 role: None,
                 state: "idle".into(),
                 error: None,
@@ -407,6 +485,14 @@ async fn key_status(state: State<'_, AppState>) -> Result<Vec<KeyStatus>, String
                         DeviceRole::Client => {
                             if let Some(s) = sender {
                                 let snap = s.snapshot();
+                                // The key name is assigned on the server; show
+                                // it once the client is connected and reports
+                                // its services.
+                                if let Some(sv) = snap.services.first() {
+                                    if !sv.key_name.is_empty() {
+                                        st.key_name = Some(sv.key_name.clone());
+                                    }
+                                }
                                 st.services = snap.services;
                                 st.streams_total = snap.streams_total;
                                 st.streams_active = snap.streams_active;
@@ -414,7 +500,8 @@ async fn key_status(state: State<'_, AppState>) -> Result<Vec<KeyStatus>, String
                             }
                         }
                         DeviceRole::Receiver => {
-                            // receiver services are fetched separately below
+                            // receiver services (with key names) are fetched
+                            // separately; fill the name from them if present.
                             st.state = "online".into();
                         }
                     }
@@ -427,6 +514,18 @@ async fn key_status(state: State<'_, AppState>) -> Result<Vec<KeyStatus>, String
             out.push(st);
         }
     }
+    // Drop statuses for keys that were removed from the config so the UI does
+    // not keep showing (and counting) deleted keys.
+    let valid: std::collections::HashSet<String> = cfg
+        .connections
+        .iter()
+        .flat_map(|c| c.keys.iter().map(move |k| session_key(&c.id, &k.id)))
+        .collect();
+    state
+        .sessions
+        .lock()
+        .unwrap()
+        .retain(|sk, _| valid.contains(sk));
     Ok(out)
 }
 
@@ -519,6 +618,43 @@ async fn receiver_mappings(
     Ok(rx.map(|r| r.mapping_list()).unwrap_or_default())
 }
 
+// --- tray / window lifecycle -----------------------------------------------
+
+/// Bring the main window back to the foreground (tray click / menu).
+fn show_main_window(app: &AppHandle) {
+    // On macOS the app is switched to an accessory (tray-only) app while
+    // hidden, so restore the Dock icon before showing the window again.
+    #[cfg(target_os = "macos")]
+    let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+/// Hide the main window into the tray; background sessions keep running.
+fn hide_main_window(window: &tauri::Window) {
+    let _ = window.hide();
+    #[cfg(target_os = "macos")]
+    let _ = window
+        .app_handle()
+        .set_activation_policy(tauri::ActivationPolicy::Accessory);
+}
+
+/// Stop all sessions and exit the process for real ("完全退出").
+fn quit_app(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.quitting.store(true, Ordering::SeqCst);
+        let mut sessions = state.sessions.lock().unwrap();
+        for s in sessions.values() {
+            s.cancel.cancel();
+        }
+        sessions.clear();
+    }
+    app.exit(0);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let cfg = load_config();
@@ -526,6 +662,56 @@ pub fn run() {
         .manage(AppState {
             config: Mutex::new(cfg),
             ..Default::default()
+        })
+        .setup(|app| {
+            // Remember the app handle so a server-forced offline (kicked) can
+            // quit the whole process from the status poll.
+            if let Some(state) = app.try_state::<AppState>() {
+                *state.app.lock().unwrap() = Some(app.handle().clone());
+            }
+            let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "完全退出", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+
+            let mut tray = TrayIconBuilder::with_id("main-tray")
+                .menu(&menu)
+                .tooltip("natproxy")
+                // 左键恢复主窗口，右键弹出菜单；Linux 上左键菜单是系统行为。
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => show_main_window(app),
+                    "quit" => quit_app(app),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        show_main_window(tray.app_handle());
+                    }
+                });
+            if let Some(icon) = app.default_window_icon() {
+                tray = tray.icon(icon.clone());
+            }
+            tray.build(app)?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                // 关闭窗口只隐藏到托盘后台运行；只有托盘菜单的「完全退出」
+                // 才会真正结束进程（那时 quitting 已置位，放行关闭）。
+                let quitting = window
+                    .try_state::<AppState>()
+                    .map(|s| s.quitting.load(Ordering::SeqCst))
+                    .unwrap_or(false);
+                if !quitting {
+                    api.prevent_close();
+                    hide_main_window(window);
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             get_config,
@@ -540,6 +726,19 @@ pub fn run() {
             receiver_remove_mapping,
             receiver_mappings,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running natproxy desktop");
+        .build(tauri::generate_context!())
+        .expect("error while building natproxy desktop")
+        .run(|_app, _event| {
+            // macOS：窗口隐藏后点击 Dock 图标也能恢复主窗口。
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows,
+                ..
+            } = _event
+            {
+                if !has_visible_windows {
+                    show_main_window(_app);
+                }
+            }
+        });
 }
