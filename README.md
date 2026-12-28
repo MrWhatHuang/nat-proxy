@@ -422,6 +422,7 @@ internal/receiver/     接收端（含本地控制台 ui.html）
 deploy/                systemd unit + 环境变量示例 + docker-compose.yml
 docs/DESIGN.md         协议与设计说明
 Dockerfile             natproxy server 镜像（.github/workflows/docker.yml 自动构建到 GHCR）
+apps/desktop/          Tauri v2 桌面客户端（接收端 + 发送端；.github/workflows/tauri.yml 自动构建）
 ```
 
 更多设计细节见 [docs/DESIGN.md](docs/DESIGN.md)。
@@ -437,6 +438,25 @@ target/release/natproxy-rs receiver --server 127.0.0.1:7000 --token npr_xxx --tl
 ```
 
 详见 [rust/README.md](rust/README.md)。
+
+### Tauri 桌面客户端（apps/desktop）
+
+`apps/desktop/` 是基于 `natproxy-core` 的 Tauri v2 桌面壳：一个窗口里有「接收端」和「发送端」两个页面。
+接收端可以直接看服务列表、点「映射到本地」、管理本地映射；发送端填 server + key 就能用。
+界面是 `apps/desktop/web/index.html`（`window.__TAURI__.core.invoke` 调 Rust command），
+后端在 `apps/desktop/src-tauri/src/lib.rs`，直接复用 `natproxy_core::receiver` / `client`。
+
+```bash
+cd apps/desktop
+npm install
+npm run tauri dev     # 本地开发（需要系统 WebView + Rust 工具链）
+npm run tauri build   # 构建本机安装包
+```
+
+自动构建：[`.github/workflows/tauri.yml`](.github/workflows/tauri.yml) 在 push `app-v*` tag 或 Actions 页面手动
+`workflow_dispatch` 时，用 `tauri-action` 在 macOS（arm64 / x64）、Ubuntu 22.04、Windows 上分别构建
+dmg / app、deb / appimage、msi / nsis 等安装包，并挂到 GitHub Release（draft）；同时上传 workflow artifacts。
+Tauri 不支持跨平台交叉编译，所以每种目标必须跑在对应的 runner 上。
 
 ## License
 

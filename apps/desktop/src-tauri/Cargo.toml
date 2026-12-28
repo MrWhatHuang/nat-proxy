@@ -1,0 +1,32 @@
+[package]
+name = "natproxy-desktop"
+version = "0.1.0"
+description = "natproxy desktop client (receiver + sender)"
+authors = ["natproxy contributors"]
+edition = "2021"
+license = "MIT"
+
+[lib]
+name = "natproxy_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+natproxy-core = { path = "../../../rust/crates/natproxy-core" }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }
+tokio-util = "0.7"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
+
+# 独立 workspace：不要被 ../rust/Cargo.toml 的 workspace 吞掉
+[workspace]

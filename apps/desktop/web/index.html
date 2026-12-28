@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>natproxy desktop</title>
+<style>
+  :root { --bg:#0b1220; --panel:#111a2b; --panel2:#16233a; --line:#23324c; --text:#e2e8f0; --muted:#8ea3bf;
+          --accent:#38bdf8; --ok:#34d399; --warn:#fbbf24; --err:#f87171; --purple:#a78bfa; }
+  * { box-sizing: border-box; }
+  body { margin:0; background: radial-gradient(1000px 500px at 80% -10%, #16233a 0%, var(--bg) 55%);
+         color:var(--text); min-height:100vh; font:14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI",
+         "PingFang SC", "Microsoft YaHei", sans-serif; }
+  .wrap { max-width: 1100px; margin: 0 auto; padding: 24px 22px 60px; }
+  header { display:flex; align-items:center; justify-content:space-between; margin-bottom:18px; }
+  .brand { font-size:21px; font-weight:700; }
+  .brand .sub { font-size:13px; color:var(--muted); font-weight:400; margin-left:8px; }
+  .tabs { display:flex; gap:8px; margin-bottom:18px; border-bottom:1px solid var(--line); padding-bottom:8px; }
+  .tab { background:transparent; border:1px solid transparent; color:var(--muted); padding:7px 16px;
+         border-radius:8px; font-size:14px; cursor:pointer; }
+  .tab.active { background:var(--panel2); border-color:var(--line); color:var(--text); font-weight:600; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:14px; margin-bottom:18px; overflow:hidden; }
+  .panel-head { padding:12px 18px; border-bottom:1px solid var(--line); font-size:15px; font-weight:600; }
+  .panel-body { padding:16px 18px; }
+  .grid { display:grid; grid-template-columns: 1fr 1fr; gap:12px 16px; }
+  .field { display:flex; flex-direction:column; gap:4px; }
+  .field.full { grid-column:1 / -1; }
+  label { font-size:12px; color:var(--muted); }
+  input[type=text], input[type=password] { background:#0c1628; border:1px solid var(--line); border-radius:8px;
+         color:var(--text); padding:8px 10px; font:inherit; font-family: ui-monospace, Menlo, Consolas, monospace; font-size:12px; }
+  input:focus { outline:none; border-color:var(--accent); }
+  .row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-top:12px; }
+  .check { display:flex; align-items:center; gap:6px; color:var(--muted); font-size:12px; }
+  button { font:inherit; cursor:pointer; border-radius:8px; border:1px solid var(--line); background:var(--panel2);
+           color:var(--text); padding:7px 13px; font-size:13px; }
+  button:hover { border-color:#3b577a; background:#1c2d47; }
+  button.primary { background:#0ea5e9; border-color:#0ea5e9; color:#061520; font-weight:600; }
+  button.danger { color:var(--err); }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .status { display:inline-flex; align-items:center; gap:6px; font-size:13px; }
+  .dot { width:8px; height:8px; border-radius:50%; background:var(--err); display:inline-block; }
+  .dot.ok { background:var(--ok); }
+  .muted { color:var(--muted); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size:12px; }
+  table { width:100%; border-collapse:collapse; margin-top:10px; }
+  th { text-align:left; font-size:12px; color:var(--muted); font-weight:500; padding:8px 10px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  td { padding:8px 10px; border-bottom:1px solid #1b2a42; vertical-align:middle; font-size:13px; }
+  tbody tr:last-child td { border-bottom:0; }
+  .badge { display:inline-block; padding:1px 7px; border-radius:999px; font-size:11px; border:1px solid; line-height:18px; }
+  .badge.http { color:var(--accent); border-color:#155e75; background:#0c2a3a; }
+  .badge.tcp { color:var(--purple); border-color:#4c3d85; background:#1b1638; }
+  .badge.on { color:var(--ok); border-color:#1c5c46; background:#0c2a21; }
+  .badge.off { color:var(--muted); border-color:#33455e; background:#151f30; }
+  .empty { padding:18px 10px; text-align:center; color:var(--muted); font-size:13px; }
+  a { color:var(--accent); text-decoration:none; }
+  .err { color:var(--err); font-size:12px; margin-top:8px; }
+  #toast { position:fixed; right:20px; bottom:20px; display:grid; gap:8px; z-index:80; }
+  .toast { background:#1c2d47; border:1px solid #3b577a; padding:9px 13px; border-radius:9px; font-size:13px; box-shadow:0 10px 30px rgba(0,0,0,.4); }
+  .toast.err { border-color:#7f2d2d; background:#2a1515; }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">🛰️ natproxy <span class="sub">桌面客户端 · 接收端 / 发送端</span></div>
+    <span class="muted" style="font-size:12px">Tauri v2 · natproxy-core</span>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="receiver">接收端</button>
+    <button class="tab" data-tab="client">发送端</button>
+  </nav>
+
+  <!-- ===================== 接收端 ===================== -->
+  <div id="pane-receiver">
+    <section class="panel">
+      <div class="panel-head">连接服务端（receiver token）</div>
+      <div class="panel-body">
+        <div class="grid">
+          <div class="field">
+            <label for="r-server">服务端</label>
+            <input id="r-server" type="text" placeholder="127.0.0.1:7000 或 https://域名/tunnel" />
+          </div>
+          <div class="field">
+            <label for="r-token">receiver token（npr_…）</label>
+            <input id="r-token" type="password" placeholder="npr_xxxxxxxx" />
+          </div>
+          <div class="field">
+            <label for="r-ca">CA 证书（可选）</label>
+            <input id="r-ca" type="text" placeholder="tls-selfsigned.crt 的路径" />
+          </div>
+          <div class="field" style="justify-content:flex-end">
+            <label class="check"><input id="r-skip" type="checkbox" /> 跳过 TLS 证书校验（仅测试）</label>
+          </div>
+        </div>
+        <div class="row">
+          <button id="r-connect" class="primary" data-act="receiver-connect">连接</button>
+          <button id="r-disconnect" data-act="receiver-disconnect" disabled>断开</button>
+          <span class="status"><span id="r-dot" class="dot"></span><span id="r-status" class="muted">未连接</span></span>
+          <span id="r-error" class="err"></span>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">服务端上的代理客户端</div>
+      <div class="panel-body" style="padding-top:4px">
+        <table>
+          <thead><tr><th>状态</th><th>服务名</th><th>协议</th><th>内网目标</th><th>备注</th><th>操作</th></tr></thead>
+          <tbody id="r-services"><tr><td colspan="6" class="empty">先连接服务端</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">本地映射</div>
+      <div class="panel-body" style="padding-top:4px">
+        <table>
+          <thead><tr><th>服务</th><th>本地地址</th><th>活跃 / 累计</th><th>操作</th></tr></thead>
+          <tbody id="r-mappings"><tr><td colspan="4" class="empty">尚无本地映射</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <!-- ===================== 发送端 ===================== -->
+  <div id="pane-client" class="hidden">
+    <section class="panel">
+      <div class="panel-head">发送端（内网节点）：用 key 上线</div>
+      <div class="panel-body">
+        <div class="grid">
+          <div class="field">
+            <label for="c-server">服务端</label>
+            <input id="c-server" type="text" placeholder="127.0.0.1:7000 或 https://域名/tunnel" />
+          </div>
+          <div class="field">
+            <label for="c-key">key（npk_…）</label>
+            <input id="c-key" type="password" placeholder="npk_xxxxxxxx" />
+          </div>
+          <div class="field">
+            <label for="c-ca">CA 证书（可选）</label>
+            <input id="c-ca" type="text" placeholder="tls-selfsigned.crt 的路径" />
+          </div>
+          <div class="field" style="justify-content:flex-end">
+            <label class="check"><input id="c-skip" type="checkbox" /> 跳过 TLS 证书校验（仅测试）</label>
+          </div>
+        </div>
+        <div class="row">
+          <button id="c-start" class="primary" data-act="client-start">启动</button>
+          <button id="c-stop" data-act="client-stop" disabled>停止</button>
+          <span class="status"><span id="c-dot" class="dot"></span><span id="c-status" class="muted">未启动</span></span>
+        </div>
+        <div class="muted" style="font-size:12px;margin-top:10px">发送端会一直自动重连；服务端的 key 配置决定它能把哪些内网服务代理出去。</div>
+      </div>
+    </section>
+  </div>
+</div>
+<div id="toast"></div>
+
+<script>
+(function () {
+  'use strict';
+  const invoke = (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) || null;
+  const $ = (s) => document.querySelector(s);
+  let rs = null;  // receiver_status
+  let cs = null;  // client_status
+
+  function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+  function toast(msg, err) { const el = document.createElement('div'); el.className = 'toast' + (err ? ' err' : ''); el.textContent = msg; $('#toast').appendChild(el); setTimeout(() => el.remove(), 3200); }
+  function errMsg(e) { return (e && e.message) ? e.message : String(e); }
+
+  // -- tabs --
+  document.querySelectorAll('.tab').forEach((b) => b.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x === b));
+    $('#pane-receiver').classList.toggle('hidden', b.dataset.tab !== 'receiver');
+    $('#pane-client').classList.toggle('hidden', b.dataset.tab !== 'client');
+  }));
+
+  function renderReceiver() {
+    const s = rs || { has_session: false, connected: false, server: '', services: [], mappings: [] };
+    $('#r-dot').classList.toggle('ok', !!s.connected);
+    $('#r-status').textContent = s.has_session ? (s.connected ? ('已连接 ' + s.server) : ('连接中 / 重连中… ' + s.server)) : '未连接';
+    $('#r-error').textContent = s.error || '';
+    $('#r-disconnect').disabled = !s.has_session;
+
+    const tb = $('#r-services');
+    if (!s.services || !s.services.length) {
+      tb.innerHTML = '<tr><td colspan="6" class="empty">' + (s.has_session ? '没有可用服务（先在内网客户端上用 key 上线）' : '先连接服务端') + '</td></tr>';
+    } else {
+      tb.innerHTML = s.services.map((v) => {
+        const proto = '<span class="badge ' + esc(v.protocol) + '">' + esc(v.protocol) + '</span>';
+        const on = v.online ? '<span class="badge on">● 在线</span>' : '<span class="badge off">○ 离线</span>';
+        const btn = '<button class="primary" data-act="receiver-map" data-svc="' + esc(v.name) + '"' + (v.online ? '' : ' disabled') + '>映射到本地</button>';
+        return '<tr><td>' + on + '</td><td><b>' + esc(v.name) + '</b></td><td>' + proto + '</td><td class="mono">' + esc(v.target) + '</td><td class="muted">' + esc(v.note || '') + '</td><td>' + btn + '</td></tr>';
+      }).join('');
+    }
+
+    const mt = $('#r-mappings');
+    if (!s.mappings || !s.mappings.length) {
+      mt.innerHTML = '<tr><td colspan="4" class="empty">尚无本地映射</td></tr>';
+    } else {
+      mt.innerHTML = s.mappings.map((m) => {
+        const svc = (s.services || []).find((x) => x.name === m.service);
+        let addr = esc(m.local_addr);
+        if (svc && svc.protocol === 'http') addr = '<a class="mono" href="http://' + esc(m.local_addr) + '" target="_blank" rel="noreferrer">http://' + esc(m.local_addr) + '</a>';
+        return '<tr><td><b>' + esc(m.service) + '</b></td><td>' + addr + '</td><td class="muted">' + m.active_conns + ' / ' + m.total_conns + '</td><td><button class="danger" data-act="receiver-unmap" data-id="' + esc(m.id) + '">停止</button></td></tr>';
+      }).join('');
+    }
+  }
+
+  function renderClient() {
+    cs = cs || { running: false };
+    $('#c-dot').classList.toggle('ok', !!cs.running);
+    $('#c-status').textContent = cs.running ? ('运行中 · ' + (cs.server || '')) : '未启动';
+    $('#c-stop').disabled = !cs.running;
+    $('#c-start').disabled = !!cs.running;
+  }
+
+  async function refreshReceiver() {
+    if (!invoke) return;
+    try { rs = await invoke('receiver_status'); } catch (e) { rs = null; }
+    renderReceiver();
+  }
+  async function refreshClient() {
+    if (!invoke) return;
+    try { cs = await invoke('client_status'); } catch (e) { cs = null; }
+    renderClient();
+  }
+
+  document.addEventListener('click', async (ev) => {
+    const el = ev.target.closest('[data-act]');
+    if (!el) return;
+    const act = el.dataset.act;
+    try {
+      if (act === 'receiver-connect') {
+        el.disabled = true;
+        await invoke('receiver_connect', {
+          server: $('#r-server').value,
+          token: $('#r-token').value,
+          tlsCa: $('#r-ca').value || null,
+          tlsSkipVerify: $('#r-skip').checked,
+        });
+        toast('已连接服务端');
+        await refreshReceiver();
+        el.disabled = false;
+      } else if (act === 'receiver-disconnect') {
+        await invoke('receiver_disconnect');
+        toast('已断开');
+        await refreshReceiver();
+      } else if (act === 'receiver-map') {
+        const r = await invoke('receiver_add_mapping', { service: el.dataset.svc });
+        toast('已映射：' + r.local_addr);
+        await refreshReceiver();
+      } else if (act === 'receiver-unmap') {
+        await invoke('receiver_remove_mapping', { id: el.dataset.id });
+        toast('已停止映射');
+        await refreshReceiver();
+      } else if (act === 'client-start') {
+        await invoke('client_start', {
+          server: $('#c-server').value,
+          key: $('#c-key').value,
+          tlsCa: $('#c-ca').value || null,
+          tlsSkipVerify: $('#c-skip').checked,
+        });
+        toast('发送端已启动');
+        await refreshClient();
+      } else if (act === 'client-stop') {
+        await invoke('client_stop');
+        toast('发送端已停止');
+        await refreshClient();
+      }
+    } catch (e) {
+      toast(errMsg(e), true);
+      el.disabled = false;
+      await refreshReceiver(); await refreshClient();
+    }
+  });
+
+  if (!invoke) {
+    document.body.insertAdjacentHTML('afterbegin', '<div style="padding:10px 22px;color:#f87171">未发现 Tauri IPC（请用 npm run tauri dev 或打包后的应用打开本页）</div>');
+  } else {
+    refreshReceiver(); refreshClient();
+    setInterval(refreshReceiver, 1500);
+    setInterval(refreshClient, 1500);
+  }
+})();
+</script>
+</body>
+</html>
