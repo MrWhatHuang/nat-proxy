@@ -1,0 +1,16 @@
+[Unit]
+Description=natproxy client (内网穿透客户端)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/natproxy/client.env
+ExecStart=/usr/local/bin/natproxy client --server ${NP_SERVER} --key ${NP_KEY}
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NAT Proxy 接收端</title>
+<style>
+  :root { --bg:#0b1220; --panel:#111a2b; --panel2:#16233a; --line:#23324c; --text:#e2e8f0; --muted:#8ea3bf; --accent:#38bdf8; --ok:#34d399; --warn:#fbbf24; --err:#f87171; --purple:#a78bfa; }
+  * { box-sizing: border-box; }
+  body { margin:0; background: radial-gradient(1000px 500px at 80% -10%, #16233a 0%, var(--bg) 55%); color: var(--text); min-height:100vh;
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 28px 24px 60px; }
+  header { display:flex; align-items:center; justify-content:space-between; margin-bottom:22px; }
+  .brand { font-size:21px; font-weight:700; }
+  .brand .sub { font-size:13px; color:var(--muted); font-weight:400; margin-left:8px; }
+  .meta { color:var(--muted); font-size:12px; display:flex; gap:14px; align-items:center; }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--ok); margin-right:6px; }
+  .dot.off { background:var(--err); }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:14px; margin-bottom:20px; overflow:hidden; }
+  .panel-head { display:flex; align-items:center; justify-content:space-between; padding:14px 18px; border-bottom:1px solid var(--line); }
+  .panel-head h2 { font-size:15px; margin:0; font-weight:600; }
+  .hint { color:var(--muted); font-size:12px; font-weight:400; margin-left:10px; }
+  .table-wrap { overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; }
+  th { text-align:left; font-size:12px; color:var(--muted); font-weight:500; padding:10px 14px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  td { padding:11px 14px; border-bottom:1px solid #1b2a42; vertical-align:middle; }
+  tr:last-child td { border-bottom:0; }
+  tbody tr:hover { background:#142136; }
+  .empty { padding:28px; text-align:center; color:var(--muted); }
+  .badge { display:inline-block; padding:1px 7px; border-radius:999px; font-size:11px; border:1px solid; line-height:18px; }
+  .badge.http { color:var(--accent); border-color:#155e75; background:#0c2a3a; }
+  .badge.tcp { color:var(--purple); border-color:#4c3d85; background:#1b1638; }
+  .badge.on { color:var(--ok); border-color:#1c5c46; background:#0c2a21; }
+  .badge.off { color:var(--muted); border-color:#33455e; background:#151f30; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size:12px; }
+  .muted { color:var(--muted); }
+  button { font:inherit; cursor:pointer; border-radius:8px; border:1px solid var(--line); background:var(--panel2); color:var(--text);
+    padding:6px 11px; font-size:12px; transition: background .15s, border-color .15s; }
+  button:hover { border-color:#3b577a; background:#1c2d47; }
+  button.primary { background:#0ea5e9; border-color:#0ea5e9; color:#061520; font-weight:600; }
+  button.primary:hover { background:#38bdf8; }
+  button.danger { color:var(--err); }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .linkbox { background:#0c1628; border:1px dashed var(--line); border-radius:8px; padding:4px 8px; display:inline-block; max-width:100%; word-break:break-all; }
+  .maplist { display:grid; gap:5px; }
+  .maprow { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+  #toast { position:fixed; right:22px; bottom:22px; display:grid; gap:8px; z-index:80; }
+  .toast { background:#1c2d47; border:1px solid #3b577a; padding:10px 14px; border-radius:9px; font-size:13px; box-shadow:0 10px 30px rgba(0,0,0,.4); }
+  .toast.err { border-color:#7f2d2d; background:#2a1515; }
+  .note { padding:0 18px 14px; color:var(--muted); font-size:12px; }
+  code { background:#0c1628; border:1px solid var(--line); border-radius:4px; padding:1px 5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">🛰️ NAT Proxy <span class="sub">接收端</span></div>
+    <div class="meta">
+      <span><span id="conn-dot" class="dot off"></span><span id="conn-label">连接中…</span></span>
+      <span id="server-label"></span>
+    </div>
+  </header>
+
+  <section class="panel">
+    <div class="panel-head"><h2>服务端上的代理客户端 <span class="hint">点击「映射到本地」后，可从本机浏览器或 ssh 访问</span></h2></div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>状态</th><th>服务名</th><th>协议</th><th>内网目标</th><th>本地映射</th><th>备注</th><th style="width:120px">操作</th></tr></thead>
+        <tbody id="svc-body"><tr><td colspan="7" class="empty">加载中…</td></tr></tbody>
+      </table>
+    </div>
+    <div class="note" id="err-note"></div>
+  </section>
+</div>
+<div id="toast"></div>
+
+<script>
+(function () {
+  'use strict';
+  const $ = (s) => document.querySelector(s);
+  let state = { connected: false, server: '', services: [], mappings: [] };
+  let lastKey = '';
+
+  function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+  function toast(msg, err) { const el = document.createElement('div'); el.className = 'toast' + (err ? ' err' : ''); el.textContent = msg; $('#toast').appendChild(el); setTimeout(() => el.remove(), 3000); }
+  function hostOf(addr) { return String(addr || '').replace('0.0.0.0', '127.0.0.1'); }
+
+  async function api(path, opts) {
+    const res = await fetch(path, Object.assign({}, opts, { headers: { 'Content-Type': 'application/json' } }));
+    if (res.status === 204) return null;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    return data;
+  }
+
+  function render() {
+    $('#conn-dot').classList.toggle('off', !state.connected);
+    $('#conn-label').textContent = state.connected ? '已连接服务端' : '未连接服务端';
+    $('#server-label').textContent = state.server || '';
+    $('#err-note').textContent = state.error && !state.connected ? ('连接错误: ' + state.error) : '';
+
+    const svcBody = $('#svc-body');
+    if (!state.services || !state.services.length) {
+      svcBody.innerHTML = '<tr><td colspan="7" class="empty">没有可用服务（先在内网客户端上用 key 上线）</td></tr>';
+      return;
+    }
+    svcBody.innerHTML = state.services.map((s) => {
+      const proto = '<span class="badge ' + esc(s.protocol) + '">' + esc(s.protocol) + '</span>';
+      const on = s.online ? '<span class="badge on">● 在线</span>' : '<span class="badge off">○ 离线</span>';
+      const btn = '<button class="primary" data-act="map" data-svc="' + esc(s.name) + '"' + (s.online ? '' : ' disabled') + '>映射到本地</button>';
+      const kn = s.key_name ? '<div class="muted" style="font-size:11px">密钥: ' + esc(s.key_name) + '</div>' : '';
+
+      // 本地映射直接显示在这个服务所在的行里，便于对应
+      const maps = (state.mappings || []).filter((m) => m.service === s.name);
+      let mapCell = '<span class="muted">—</span>';
+      if (maps.length) {
+        mapCell = '<div class="maplist">' + maps.map((m) => {
+          const h = hostOf(m.local_addr);
+          let access;
+          if (s.protocol === 'http') {
+            const url = 'http://' + h;
+            access = '<a class="linkbox mono" href="' + esc(url) + '" target="_blank" rel="noreferrer">' + esc(url) + '</a>';
+          } else {
+            const port = h.split(':').pop();
+            access = '<span class="linkbox mono">ssh -p ' + esc(port) + ' user@' + esc(h.split(':')[0]) + '</span>';
+          }
+          return '<div class="maprow">' + access +
+            '<span class="muted" style="font-size:11px">连接 ' + m.active_conns + ' / 累计 ' + m.total_conns + '</span>' +
+            '<button class="danger" data-act="unmap" data-id="' + esc(m.id) + '">停止</button></div>';
+        }).join('') + '</div>';
+      }
+      return '<tr><td>' + on + '</td><td><b>' + esc(s.name) + '</b>' + kn + '</td><td>' + proto +
+        '</td><td class="mono">' + esc(s.target) + '</td><td>' + mapCell + '</td><td class="muted">' + esc(s.note || '') +
+        '</td><td>' + btn + '</td></tr>';
+    }).join('');
+  }
+
+  async function refresh() {
+    try {
+      const s = await api('/api/state');
+      state = s;
+      render();
+    } catch (e) {
+      state.connected = false;
+      $('#conn-label').textContent = '本页面无法连接接收端服务';
+    }
+  }
+
+  document.addEventListener('click', async (ev) => {
+    const el = ev.target.closest('[data-act]');
+    if (!el) return;
+    try {
+      if (el.getAttribute('data-act') === 'map') {
+        const svc = el.getAttribute('data-svc');
+        const r = await api('/api/mappings', { method: 'POST', body: JSON.stringify({ service: svc }) });
+        toast('已映射：' + r.mapping.local_addr);
+        await refresh();
+      } else if (el.getAttribute('data-act') === 'unmap') {
+        await api('/api/mappings/' + encodeURIComponent(el.getAttribute('data-id')), { method: 'DELETE' });
+        toast('已停止映射');
+        await refresh();
+      }
+    } catch (e) { toast(e.message, true); }
+  });
+
+  refresh();
+  setInterval(refresh, 1500);
+})();
+</script>
+</body>
+</html>

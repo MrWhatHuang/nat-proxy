@@ -1,0 +1,16 @@
+/bin/
+/dist/
+/data/
+*.log
+.DS_Store
+*.pem
+*.key
+*.crt
+*.env
+server.env
+client.env
+keys.json
+admin-token
+.lego/
+.idea/
+.vscode/

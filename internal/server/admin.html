@@ -1,0 +1,524 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NAT Proxy 管理后台</title>
+<style>
+  :root {
+    --bg: #0b1220; --panel: #111a2b; --panel2: #16233a; --line: #23324c;
+    --text: #e2e8f0; --muted: #8ea3bf; --accent: #38bdf8; --accent2: #0ea5e9;
+    --ok: #34d399; --warn: #fbbf24; --err: #f87171; --purple: #a78bfa;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: radial-gradient(1200px 600px at 20% -10%, #16233a 0%, var(--bg) 55%);
+    color: var(--text); min-height: 100vh;
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 28px 24px 60px; }
+  header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 22px; }
+  .brand { font-size: 21px; font-weight: 700; letter-spacing: .3px; }
+  .brand .sub { font-size: 13px; color: var(--muted); font-weight: 400; margin-left: 8px; }
+  .meta { color: var(--muted); font-size: 12px; display: flex; gap: 14px; align-items: center; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); margin-right: 6px; }
+  .dot.off { background: var(--err); }
+
+  .stats { display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px; margin-bottom: 22px; }
+  @media (max-width: 900px) { .stats { grid-template-columns: repeat(3, 1fr); } }
+  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+  .stat .n { font-size: 24px; font-weight: 700; line-height: 1.2; }
+  .stat .l { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .stat .n.ok { color: var(--ok); }
+  .stat .n.accent { color: var(--accent); }
+
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; margin-bottom: 20px; overflow: hidden; }
+  .panel-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid var(--line); }
+  .panel-head h2 { font-size: 15px; margin: 0; font-weight: 600; }
+  .panel-head .hint { color: var(--muted); font-size: 12px; margin-left: 10px; font-weight: 400; }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 500; padding: 10px 14px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td { padding: 11px 14px; border-bottom: 1px solid #1b2a42; vertical-align: middle; }
+  tr:last-child td { border-bottom: 0; }
+  tbody tr:hover { background: #142136; }
+  .empty { padding: 28px; text-align: center; color: var(--muted); }
+
+  .badge { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px; border: 1px solid; line-height: 18px; }
+  .badge.http { color: var(--accent); border-color: #155e75; background: #0c2a3a; }
+  .badge.tcp { color: var(--purple); border-color: #4c3d85; background: #1b1638; }
+  .badge.on { color: var(--ok); border-color: #1c5c46; background: #0c2a21; }
+  .badge.off { color: var(--muted); border-color: #33455e; background: #151f30; }
+
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+  .tok { color: #9ecbff; cursor: pointer; word-break: break-all; }
+  .muted { color: var(--muted); }
+
+  button, .btn {
+    font: inherit; cursor: pointer; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--panel2); color: var(--text); padding: 6px 11px; font-size: 12px;
+    transition: background .15s, border-color .15s;
+  }
+  button:hover { border-color: #3b577a; background: #1c2d47; }
+  button.primary { background: var(--accent2); border-color: var(--accent2); color: #061520; font-weight: 600; }
+  button.primary:hover { background: #38bdf8; }
+  button.danger { color: var(--err); }
+  button.link { border: 0; background: none; color: var(--accent); padding: 2px 4px; }
+  .actions { display: flex; gap: 5px; flex-wrap: wrap; }
+  .svc-list { display: grid; gap: 5px; }
+  .svc-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .svc-row .sname { font-weight: 600; }
+  .svc-row .starget { color: var(--muted); font-size: 12px; }
+  .mini { padding: 1px 6px; font-size: 11px; border-radius: 6px; }
+
+  dialog { border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 14px; padding: 0; width: 440px; max-width: calc(100vw - 32px); }
+  dialog::backdrop { background: rgba(2, 8, 20, .72); }
+  .dlg-head { padding: 16px 20px; border-bottom: 1px solid var(--line); font-weight: 600; font-size: 16px; }
+  .dlg-body { padding: 18px 20px; display: grid; gap: 13px; }
+  .dlg-foot { padding: 14px 20px; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; gap: 8px; }
+  label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+  input, select, textarea {
+    width: 100%; padding: 8px 10px; background: #0c1628; border: 1px solid var(--line);
+    border-radius: 8px; color: var(--text); font: inherit; outline: none;
+  }
+  input:focus, select:focus { border-color: var(--accent); }
+  .row2 { display: grid; grid-template-columns: 1fr 120px; gap: 10px; }
+  .formerr { color: var(--err); font-size: 12px; min-height: 16px; }
+  .newtoken { background: #0c2a21; border: 1px dashed #1c5c46; border-radius: 10px; padding: 12px 14px; margin: 0 20px 16px; }
+  .newtoken .code { font-family: ui-monospace, Menlo, monospace; font-size: 13px; color: #86efac; word-break: break-all; margin: 6px 0; }
+
+  #login { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(2,8,20,.85); z-index: 50; }
+  #login.show { display: flex; }
+  .loginbox { width: 380px; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 28px; }
+  .loginbox h1 { font-size: 19px; margin: 0 0 4px; }
+  .loginbox p { color: var(--muted); font-size: 12px; margin: 0 0 18px; }
+
+  #toast { position: fixed; right: 22px; bottom: 22px; display: grid; gap: 8px; z-index: 80; }
+  .toast { background: #1c2d47; border: 1px solid #3b577a; padding: 10px 14px; border-radius: 9px; font-size: 13px; max-width: 380px; box-shadow: 0 10px 30px rgba(0,0,0,.4); }
+  .toast.err { border-color: #7f2d2d; background: #2a1515; }
+  details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+  .kv { display: flex; gap: 18px; color: var(--muted); font-size: 12px; }
+  .kv b { color: var(--text); font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">🌐 NAT Proxy <span class="sub">管理后台</span></div>
+    <div class="meta">
+      <span><span id="conn-dot" class="dot"></span><span id="conn-label">连接中…</span></span>
+      <span id="ver"></span>
+      <button id="btn-logout" class="link">退出登录</button>
+    </div>
+  </header>
+
+  <section class="stats">
+    <div class="stat"><div class="n ok" id="s-clients">0</div><div class="l">在线客户端</div></div>
+    <div class="stat"><div class="n accent" id="s-receivers">0</div><div class="l">在线接收端</div></div>
+    <div class="stat"><div class="n" id="s-streams">0</div><div class="l">活跃流</div></div>
+    <div class="stat"><div class="n" id="s-keys">0</div><div class="l">密钥（启用/总数）</div></div>
+    <div class="stat"><div class="n" id="s-up">0 B</div><div class="l">累计上行 ↑</div></div>
+    <div class="stat"><div class="n" id="s-down">0 B</div><div class="l">累计下行 ↓</div></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>密钥管理 <span class="hint">一个密钥可绑定多个内网服务（http / tcp 均可）；客户端用同一个 key 上线，接收端看到这些服务</span></h2>
+      <button class="primary" id="btn-new">＋ 新建密钥</button>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>状态</th><th>密钥名</th><th>密钥</th><th>服务（可多个）</th>
+            <th>流量 ↑/↓</th><th>最近在线</th><th style="width:260px">操作</th>
+          </tr>
+        </thead>
+        <tbody id="keys-body"><tr><td colspan="7" class="empty">加载中…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><h2>实时连接</h2></div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>类型</th><th>名称 / ID</th><th>来源地址</th><th>建立时间</th></tr></thead>
+        <tbody id="conns-body"></tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
+<!-- 新建 / 编辑密钥（仅 key 本身的信息） -->
+<dialog id="dlg-key">
+  <form method="dialog" id="key-form">
+    <div class="dlg-head" id="dlg-title">新建密钥</div>
+    <div class="dlg-body">
+      <input type="hidden" id="f-id">
+      <div>
+        <label>密钥名（起个名字便于识别，可随意填）</label>
+        <input id="f-name" placeholder="例如：家里的电脑 / 办公网" required>
+      </div>
+      <div>
+        <label>备注（可选）</label>
+        <input id="f-note" placeholder="备注">
+      </div>
+      <div class="formerr" id="f-err"></div>
+    </div>
+    <div class="dlg-foot">
+      <button type="button" id="btn-cancel">取消</button>
+      <button type="submit" class="primary" id="btn-save">保存</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 添加 / 编辑一个服务（一个 key 可以挂多个） -->
+<dialog id="dlg-svc">
+  <form method="dialog" id="svc-form">
+    <div class="dlg-head" id="svc-title">添加服务</div>
+    <div class="dlg-body">
+      <input type="hidden" id="s-key-id">
+      <input type="hidden" id="s-id">
+      <div>
+        <label>服务名（接收端里看到的名字，全局唯一）</label>
+        <input id="s-name" placeholder="例如：nas-web / home-ssh" required>
+      </div>
+      <div class="row2">
+        <div>
+          <label>协议</label>
+          <select id="s-protocol">
+            <option value="http">http（浏览器访问）</option>
+            <option value="tcp">tcp（ssh 等）</option>
+          </select>
+        </div>
+        <div>
+          <label>内网端口</label>
+          <input id="s-port" type="number" min="1" max="65535" placeholder="80" required>
+        </div>
+      </div>
+      <div>
+        <label>内网 IP / 域名</label>
+        <input id="s-host" placeholder="例如：192.168.1.10" required>
+      </div>
+      <div>
+        <label>备注（可选）</label>
+        <input id="s-note" placeholder="备注">
+      </div>
+      <div class="formerr" id="s-err"></div>
+    </div>
+    <div class="dlg-foot">
+      <button type="button" id="svc-cancel">取消</button>
+      <button type="submit" class="primary">保存</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 新生成的密钥展示 -->
+<dialog id="dlg-token">
+  <div class="dlg-head">密钥已生成</div>
+  <div class="newtoken">
+    <div class="muted">把下面这串 key 填到内网客户端的 --key：</div>
+    <div class="code" id="newtok-code"></div>
+    <button id="btn-copy-new">复制密钥</button>
+  </div>
+  <div class="dlg-foot"><button class="primary" id="btn-token-ok">我已保存，关闭</button></div>
+</dialog>
+
+<!-- 登录 -->
+<div id="login">
+  <div class="loginbox">
+    <h1>NAT Proxy 管理后台</h1>
+    <p>请输入服务端启动时打印的 admin token</p>
+    <label>Admin Token</label>
+    <input id="login-token" type="password" placeholder="adm_..." autocomplete="off">
+    <div class="formerr" id="login-err"></div>
+    <div style="display:flex;justify-content:flex-end;margin-top:10px">
+      <button class="primary" id="btn-login">进入</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+(function () {
+  'use strict';
+  const $ = (s) => document.querySelector(s);
+  let token = localStorage.getItem('np_admin_token') || '';
+  let state = { overview: null, keys: [], conns: { clients: [], receivers: [], streams: [] } };
+  let timer = null;
+
+  const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const fmtBytes = (n) => {
+    n = Number(n || 0);
+    if (n < 1024) return n + ' B';
+    const u = ['KB', 'MB', 'GB', 'TB']; let i = -1;
+    do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
+    return n.toFixed(1) + ' ' + u[i];
+  };
+  const fmtTime = (t) => {
+    if (!t) return '—';
+    const d = new Date(t);
+    if (isNaN(d)) return '—';
+    const p = (x) => String(x).padStart(2, '0');
+    return `${d.getMonth() + 1}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  };
+  function toast(msg, isErr) {
+    const el = document.createElement('div');
+    el.className = 'toast' + (isErr ? ' err' : '');
+    el.textContent = msg;
+    $('#toast').appendChild(el);
+    setTimeout(() => el.remove(), 3200);
+  }
+  async function api(path, opts) {
+    opts = opts || {};
+    const headers = Object.assign({ 'X-Admin-Token': token }, opts.headers || {});
+    if (opts.body) headers['Content-Type'] = 'application/json';
+    const res = await fetch(path, Object.assign({}, opts, { headers }));
+    if (res.status === 401) { showLogin(); throw new Error('需要登录'); }
+    if (res.status === 204) return null;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    return data;
+  }
+
+  function showLogin() {
+    $('#login').classList.add('show');
+    if (timer) { clearInterval(timer); timer = null; }
+    $('#conn-dot').classList.add('off');
+    $('#conn-label').textContent = '未登录';
+  }
+  function hideLogin() { $('#login').classList.remove('show'); }
+
+  async function doLogin() {
+    const t = $('#login-token').value.trim();
+    if (!t) { $('#login-err').textContent = '请输入 token'; return; }
+    token = t;
+    try {
+      await api('/api/overview');
+      localStorage.setItem('np_admin_token', token);
+      $('#login-err').textContent = '';
+      hideLogin();
+      await refresh();
+      if (!timer) timer = setInterval(refresh, 2500);
+    } catch (e) {
+      $('#login-err').textContent = '登录失败：' + e.message;
+      token = localStorage.getItem('np_admin_token') || '';
+    }
+  }
+
+  async function refresh() {
+    try {
+      const [ov, ks, cn] = await Promise.all([
+        api('/api/overview'), api('/api/keys'), api('/api/connections')
+      ]);
+      state.overview = ov; state.keys = ks.keys || []; state.conns = cn;
+      $('#conn-dot').classList.remove('off');
+      $('#conn-label').textContent = '已连接 · 运行 ' + fmtUptime(ov.uptime_seconds);
+      renderAll();
+    } catch (e) {
+      $('#conn-dot').classList.add('off');
+      $('#conn-label').textContent = '连接中断';
+    }
+  }
+  function fmtUptime(s) {
+    s = Math.max(0, Math.floor(s || 0));
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+    if (h > 0) return h + ' 小时 ' + m + ' 分';
+    if (m > 0) return m + ' 分 ' + (s % 60) + ' 秒';
+    return s + ' 秒';
+  }
+
+  function renderAll() { renderStats(); renderKeys(); renderConns(); }
+
+  function renderStats() {
+    const o = state.overview;
+    $('#s-clients').textContent = o.clients_online;
+    $('#s-receivers').textContent = o.receivers_online;
+    $('#s-streams').textContent = o.active_streams;
+    $('#s-keys').textContent = o.keys_enabled + ' / ' + o.keys_total;
+    $('#s-up').textContent = fmtBytes(o.bytes_up);
+    $('#s-down').textContent = fmtBytes(o.bytes_down);
+    $('#ver').textContent = 'v' + o.version;
+  }
+
+  function renderKeys() {
+    const body = $('#keys-body');
+    if (!state.keys.length) {
+      body.innerHTML = '<tr><td colspan="7" class="empty">还没有密钥，点击右上角「＋ 新建密钥」创建第一个</td></tr>';
+      return;
+    }
+    body.innerHTML = state.keys.map((k) => {
+      const online = k.online
+        ? '<span class="badge on">● 在线</span>'
+        : '<span class="badge off">○ 离线</span>';
+      const tok = esc(k.token);
+      const svcs = (k.services || []).map((s) =>
+        '<div class="svc-row">' +
+          '<span class="badge ' + esc(s.protocol) + '">' + esc(s.protocol) + '</span>' +
+          '<span class="sname">' + esc(s.name) + '</span>' +
+          '<span class="starget mono">→ ' + esc(s.target_host) + ':' + esc(s.target_port) + '</span>' +
+          (s.note ? '<span class="muted">' + esc(s.note) + '</span>' : '') +
+          '<button class="mini" data-act="svc-edit" data-id="' + esc(k.id) + '" data-sid="' + esc(s.id) + '">编辑</button>' +
+          '<button class="mini danger" data-act="svc-del" data-id="' + esc(k.id) + '" data-sid="' + esc(s.id) + '">删</button>' +
+        '</div>'
+      ).join('');
+      const svcCell = (svcs ? '<div class="svc-list">' + svcs + '</div>' : '<span class="muted">暂无服务</span>') +
+        '<div style="margin-top:5px"><button class="mini" data-act="svc-add" data-id="' + esc(k.id) + '">＋ 添加服务</button></div>';
+      const ops = [
+        '<button data-act="copy" data-id="' + esc(k.id) + '">复制密钥</button>',
+        '<button data-act="edit" data-id="' + esc(k.id) + '">改密钥</button>',
+        '<button data-act="rotate" data-id="' + esc(k.id) + '">轮换</button>',
+        '<button data-act="toggle" data-id="' + esc(k.id) + '">' + (k.enabled ? '停用' : '启用') + '</button>',
+        '<button data-act="del" data-id="' + esc(k.id) + '" class="danger">删除</button>'
+      ].join('');
+      return '<tr>' +
+        '<td>' + online + '</td>' +
+        '<td><b>' + esc(k.name) + '</b>' + (k.note ? '<div class="muted" style="font-size:11px">' + esc(k.note) + '</div>' : '') + '</td>' +
+        '<td><span class="mono tok" data-act="copy" data-id="' + esc(k.id) + '" title="点击复制">' + tok.slice(0, 16) + '…</span></td>' +
+        '<td>' + svcCell + '</td>' +
+        '<td class="mono">' + fmtBytes(k.bytes_up) + ' / ' + fmtBytes(k.bytes_down) + '</td>' +
+        '<td class="muted">' + (k.last_seen && k.last_seen !== '0001-01-01T00:00:00Z' ? fmtTime(k.last_seen) : '—') + '</td>' +
+        '<td><div class="actions">' + ops + '</div></td>' +
+        '</tr>';
+    }).join('');
+  }
+
+  function renderConns() {
+    const body = $('#conns-body');
+    const rows = [];
+    (state.conns.clients || []).forEach((c) => {
+      rows.push('<tr><td><span class="badge on">客户端</span></td><td>' + esc(c.name) + ' <span class="muted mono">' + esc(c.key_id) + '</span></td><td class="mono">' + esc(c.remote_addr) + '</td><td class="muted">' + fmtTime(c.connected_at) + '</td></tr>');
+    });
+    (state.conns.receivers || []).forEach((r) => {
+      rows.push('<tr><td><span class="badge http">接收端</span></td><td class="mono">' + esc(r.id) + '</td><td class="mono">' + esc(r.remote_addr) + '</td><td class="muted">' + fmtTime(r.connected_at) + '</td></tr>');
+    });
+    (state.conns.streams || []).forEach((s) => {
+      rows.push('<tr><td><span class="badge tcp">流</span></td><td>' + esc(s.service) + ' <span class="muted mono">' + esc(s.id) + '</span></td><td class="mono">' + esc(s.target) + '</td><td class="muted">' + fmtTime(s.created_at) + '</td></tr>');
+    });
+    body.innerHTML = rows.length ? rows.join('') : '<tr><td colspan="4" class="empty">暂无在线连接</td></tr>';
+  }
+
+  // --- key / service dialogs ----------------------------------------------
+  const dlg = $('#dlg-key');
+  const sdlg = $('#dlg-svc');
+  function openCreate() {
+    $('#dlg-title').textContent = '新建密钥';
+    $('#f-id').value = ''; $('#f-name').value = ''; $('#f-note').value = ''; $('#f-err').textContent = '';
+    dlg.showModal();
+  }
+  function openEdit(id) {
+    const k = state.keys.find((x) => x.id === id); if (!k) return;
+    $('#dlg-title').textContent = '编辑密钥';
+    $('#f-id').value = k.id; $('#f-name').value = k.name; $('#f-note').value = k.note || '';
+    $('#f-err').textContent = '';
+    dlg.showModal();
+  }
+  document.getElementById('key-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const id = $('#f-id').value;
+    const payload = { name: $('#f-name').value.trim(), note: $('#f-note').value.trim() };
+    try {
+      let res;
+      if (id) res = await api('/api/keys/' + encodeURIComponent(id), { method: 'PATCH', body: JSON.stringify(payload) });
+      else res = await api('/api/keys', { method: 'POST', body: JSON.stringify(payload) });
+      dlg.close(); await refresh();
+      if (!id && res.key) { $('#newtok-code').textContent = res.key.token; $('#dlg-token').showModal(); toast('密钥已创建，接着点该行的「＋ 添加服务」'); }
+      else toast('已保存');
+    } catch (e) { $('#f-err').textContent = e.message; }
+  });
+
+  function findService(keyId, svcId) {
+    const k = state.keys.find((x) => x.id === keyId) || {};
+    return { k, s: (k.services || []).find((x) => x.id === svcId) };
+  }
+  function openSvcAdd(keyId) {
+    $('#svc-title').textContent = '添加服务';
+    $('#s-key-id').value = keyId; $('#s-id').value = ''; $('#s-name').value = '';
+    $('#s-protocol').value = 'http'; $('#s-host').value = ''; $('#s-port').value = ''; $('#s-note').value = '';
+    $('#s-err').textContent = '';
+    sdlg.showModal();
+  }
+  function openSvcEdit(keyId, svcId) {
+    const { s } = findService(keyId, svcId); if (!s) return;
+    $('#svc-title').textContent = '编辑服务';
+    $('#s-key-id').value = keyId; $('#s-id').value = s.id; $('#s-name').value = s.name;
+    $('#s-protocol').value = s.protocol; $('#s-host').value = s.target_host; $('#s-port').value = s.target_port;
+    $('#s-note').value = s.note || ''; $('#s-err').textContent = '';
+    sdlg.showModal();
+  }
+  document.getElementById('svc-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const keyId = $('#s-key-id').value, sid = $('#s-id').value;
+    const payload = {
+      name: $('#s-name').value.trim(), protocol: $('#s-protocol').value,
+      target_host: $('#s-host').value.trim(), target_port: Number($('#s-port').value),
+      note: $('#s-note').value.trim()
+    };
+    try {
+      if (sid) await api('/api/keys/' + encodeURIComponent(keyId) + '/services/' + encodeURIComponent(sid), { method: 'PATCH', body: JSON.stringify(payload) });
+      else await api('/api/keys/' + encodeURIComponent(keyId) + '/services', { method: 'POST', body: JSON.stringify(payload) });
+      sdlg.close(); await refresh(); toast(sid ? '服务已保存' : '服务已添加');
+    } catch (e) { $('#s-err').textContent = e.message; }
+  });
+  $('#btn-new').addEventListener('click', openCreate);
+  $('#btn-cancel').addEventListener('click', () => dlg.close());
+  $('#svc-cancel').addEventListener('click', () => sdlg.close());
+  $('#btn-token-ok').addEventListener('click', () => $('#dlg-token').close());
+  $('#btn-copy-new').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText($('#newtok-code').textContent); toast('已复制'); } catch (e) {}
+  });
+
+  // --- row actions --------------------------------------------------------
+  $('#keys-body').addEventListener('click', async (ev) => {
+    const el = ev.target.closest('[data-act]');
+    if (!el) return;
+    const id = el.getAttribute('data-id');
+    const sid = el.getAttribute('data-sid');
+    const act = el.getAttribute('data-act');
+    const k = state.keys.find((x) => x.id === id);
+    if (!k) return;
+    try {
+      if (act === 'copy') {
+        await navigator.clipboard.writeText(k.token); toast('密钥已复制');
+      } else if (act === 'edit') {
+        openEdit(id);
+      } else if (act === 'rotate') {
+        if (!confirm('轮换后旧密钥立即失效，客户端需要换新 key。继续？')) return;
+        const r = await api('/api/keys/' + encodeURIComponent(id) + '/rotate', { method: 'POST' });
+        toast('已轮换：' + r.key.token.slice(0, 16) + '…'); await refresh();
+      } else if (act === 'toggle') {
+        await api('/api/keys/' + encodeURIComponent(id), { method: 'PATCH', body: JSON.stringify({ enabled: !k.enabled }) });
+        await refresh();
+      } else if (act === 'del') {
+        if (!confirm('删除密钥「' + k.name + '」？该密钥下的全部服务都会失效，客户端会立刻掉线。')) return;
+        await api('/api/keys/' + encodeURIComponent(id), { method: 'DELETE' });
+        toast('已删除'); await refresh();
+      } else if (act === 'svc-add') {
+        openSvcAdd(id);
+      } else if (act === 'svc-edit') {
+        openSvcEdit(id, sid);
+      } else if (act === 'svc-del') {
+        const s = (k.services || []).find((x) => x.id === sid);
+        if (!confirm('删除服务「' + (s ? s.name : sid) + '」？')) return;
+        await api('/api/keys/' + encodeURIComponent(id) + '/services/' + encodeURIComponent(sid), { method: 'DELETE' });
+        toast('已删除服务'); await refresh();
+      }
+    } catch (e) { toast(e.message, true); }
+  });
+
+  // --- login --------------------------------------------------------------
+  $('#btn-login').addEventListener('click', doLogin);
+  $('#login-token').addEventListener('keydown', (e) => { if (e.key === 'Enter') doLogin(); });
+  $('#btn-logout').addEventListener('click', () => { localStorage.removeItem('np_admin_token'); token = ''; showLogin(); });
+
+  // boot
+  if (token) {
+    api('/api/overview').then(() => { hideLogin(); refresh(); timer = setInterval(refresh, 2500); }).catch(() => showLogin());
+  } else { showLogin(); }
+})();
+</script>
+</body>
+</html>
