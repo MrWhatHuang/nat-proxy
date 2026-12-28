@@ -3,287 +3,564 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>natproxy desktop</title>
+<title>natproxy</title>
 <style>
-  :root { --bg:#0b1220; --panel:#111a2b; --panel2:#16233a; --line:#23324c; --text:#e2e8f0; --muted:#8ea3bf;
-          --accent:#38bdf8; --ok:#34d399; --warn:#fbbf24; --err:#f87171; --purple:#a78bfa; }
+  :root {
+    --bg:#0b1220; --sidebar:#0d1626; --panel:#111a2b; --panel2:#16233a; --line:#23324c; --line-soft:#1a2940;
+    --text:#e2e8f0; --muted:#8ea3bf; --accent:#38bdf8; --accent2:#0ea5e9; --ok:#34d399; --warn:#fbbf24;
+    --err:#f87171; --purple:#a78bfa;
+  }
   * { box-sizing: border-box; }
-  body { margin:0; background: radial-gradient(1000px 500px at 80% -10%, #16233a 0%, var(--bg) 55%);
-         color:var(--text); min-height:100vh; font:14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI",
-         "PingFang SC", "Microsoft YaHei", sans-serif; }
-  .wrap { max-width: 1100px; margin: 0 auto; padding: 24px 22px 60px; }
-  header { display:flex; align-items:center; justify-content:space-between; margin-bottom:18px; }
-  .brand { font-size:21px; font-weight:700; }
-  .brand .sub { font-size:13px; color:var(--muted); font-weight:400; margin-left:8px; }
-  .tabs { display:flex; gap:8px; margin-bottom:18px; border-bottom:1px solid var(--line); padding-bottom:8px; }
-  .tab { background:transparent; border:1px solid transparent; color:var(--muted); padding:7px 16px;
-         border-radius:8px; font-size:14px; cursor:pointer; }
-  .tab.active { background:var(--panel2); border-color:var(--line); color:var(--text); font-weight:600; }
-  .panel { background:var(--panel); border:1px solid var(--line); border-radius:14px; margin-bottom:18px; overflow:hidden; }
-  .panel-head { padding:12px 18px; border-bottom:1px solid var(--line); font-size:15px; font-weight:600; }
-  .panel-body { padding:16px 18px; }
-  .grid { display:grid; grid-template-columns: 1fr 1fr; gap:12px 16px; }
-  .field { display:flex; flex-direction:column; gap:4px; }
-  .field.full { grid-column:1 / -1; }
-  label { font-size:12px; color:var(--muted); }
-  input[type=text], input[type=password] { background:#0c1628; border:1px solid var(--line); border-radius:8px;
-         color:var(--text); padding:8px 10px; font:inherit; font-family: ui-monospace, Menlo, Consolas, monospace; font-size:12px; }
-  input:focus { outline:none; border-color:var(--accent); }
-  .row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-top:12px; }
-  .check { display:flex; align-items:center; gap:6px; color:var(--muted); font-size:12px; }
-  button { font:inherit; cursor:pointer; border-radius:8px; border:1px solid var(--line); background:var(--panel2);
-           color:var(--text); padding:7px 13px; font-size:13px; }
-  button:hover { border-color:#3b577a; background:#1c2d47; }
-  button.primary { background:#0ea5e9; border-color:#0ea5e9; color:#061520; font-weight:600; }
-  button.danger { color:var(--err); }
-  button:disabled { opacity:.45; cursor:not-allowed; }
-  .status { display:inline-flex; align-items:center; gap:6px; font-size:13px; }
-  .dot { width:8px; height:8px; border-radius:50%; background:var(--err); display:inline-block; }
-  .dot.ok { background:var(--ok); }
+  html, body { margin:0; padding:0; height:100%; }
+  body {
+    background: var(--bg); color: var(--text); height:100vh; overflow:hidden;
+    font: 13.5px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    display:flex; flex-direction:column;
+  }
+  /* thin dark scrollbars that blend into the page */
+  * { scrollbar-width: thin; scrollbar-color: #2b3d59 transparent; }
+  ::-webkit-scrollbar { width: 9px; height: 9px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: #26364f; border-radius: 8px; border: 2px solid transparent; background-clip: padding-box; }
+  ::-webkit-scrollbar-thumb:hover { background: #35507a; background-clip: padding-box; }
+
+  /* ---- custom titlebar ---- */
+  .titlebar {
+    height: 40px; flex: 0 0 40px; display:flex; align-items:center; justify-content:space-between;
+    padding: 0 6px 0 14px; background: linear-gradient(180deg, #0f1a2c, #0c1524);
+    border-bottom: 1px solid var(--line); user-select:none;
+  }
+  .titlebar .tb-left { display:flex; align-items:center; gap:9px; color:var(--muted); font-size:12.5px; }
+  .titlebar .tb-logo { width:20px; height:20px; border-radius:6px; display:grid; place-items:center;
+    background: linear-gradient(135deg, #0ea5e9, #6366f1); color:#fff; }
+  .titlebar .tb-title { color:var(--text); font-weight:600; font-size:13px; }
+  .tb-drag { flex:1; height:100%; -webkit-app-region: drag; app-region: drag; }
+  .tb-controls { display:flex; gap:2px; -webkit-app-region: no-drag; app-region: no-drag; }
+  .tb-btn { width:38px; height:30px; border:0; background:transparent; color:var(--muted); border-radius:6px;
+    display:grid; place-items:center; cursor:pointer; }
+  .tb-btn:hover { background:#1a2940; color:var(--text); }
+  .tb-btn.close:hover { background:#c0392b; color:#fff; }
+  .tb-btn svg { width:14px; height:14px; }
+
+  /* ---- layout ---- */
+  .app { flex:1; display:flex; min-height:0; }
+  .sidebar {
+    width: 214px; flex:0 0 214px; background: linear-gradient(180deg,#101b2e,#0c1524);
+    border-right:1px solid var(--line); display:flex; flex-direction:column; padding:14px 10px;
+  }
+  .brand { display:flex; align-items:center; gap:10px; padding:4px 8px 16px; }
+  .brand .logo { width:32px; height:32px; border-radius:9px; display:grid; place-items:center;
+    background:linear-gradient(135deg,#0ea5e9,#6366f1); color:#fff; box-shadow:0 8px 20px rgba(14,165,233,.24); }
+  .brand .name { font-size:15px; font-weight:700; }
+  .brand .name small { display:block; font-size:10.5px; color:var(--muted); font-weight:400; }
+  .nav { display:grid; gap:4px; }
+  .nav-label { padding:8px 10px 4px; font-size:10px; color:#5e718c; letter-spacing:.1em; }
+  .nav-item { display:flex; align-items:center; gap:10px; padding:9px 11px; border-radius:9px;
+    color:var(--muted); cursor:pointer; font-size:13.5px; font-weight:500; border:0; background:transparent; width:100%; text-align:left; }
+  .nav-item svg { width:17px; height:17px; flex:0 0 auto; }
+  .nav-item:hover { background:#15223a; color:var(--text); }
+  .nav-item.active { color:#e0f2fe; background:linear-gradient(90deg, rgba(14,165,233,.2), rgba(14,165,233,.05));
+    box-shadow: inset 2px 0 0 var(--accent); }
+  .nav-badge { margin-left:auto; min-width:18px; height:18px; padding:0 5px; border-radius:999px; display:inline-flex;
+    align-items:center; justify-content:center; background:var(--warn); color:#241a02; font-size:10.5px; font-weight:700; }
+  .sidebar-foot { margin-top:auto; padding:10px 8px 2px; border-top:1px solid rgba(35,50,76,.6); color:var(--muted); font-size:11px; }
+
+  .main { flex:1; min-width:0; display:flex; flex-direction:column; }
+  .topbar { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 22px;
+    border-bottom:1px solid var(--line-soft); }
+  .topbar h1 { font-size:18px; margin:0; font-weight:650; }
+  .topbar .sub { color:var(--muted); font-size:11.5px; margin-top:2px; }
+  .top-actions { display:flex; gap:8px; align-items:center; }
+  .content { flex:1; overflow-y:auto; padding:18px 22px 40px; }
+  .page { display:grid; gap:16px; }
+  .page.hidden { display:none; }
+
+  /* ---- generic ---- */
   .muted { color:var(--muted); }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size:12px; }
-  table { width:100%; border-collapse:collapse; margin-top:10px; }
-  th { text-align:left; font-size:12px; color:var(--muted); font-weight:500; padding:8px 10px; border-bottom:1px solid var(--line); white-space:nowrap; }
-  td { padding:8px 10px; border-bottom:1px solid #1b2a42; vertical-align:middle; font-size:13px; }
-  tbody tr:last-child td { border-bottom:0; }
-  .badge { display:inline-block; padding:1px 7px; border-radius:999px; font-size:11px; border:1px solid; line-height:18px; }
-  .badge.http { color:var(--accent); border-color:#155e75; background:#0c2a3a; }
-  .badge.tcp { color:var(--purple); border-color:#4c3d85; background:#1b1638; }
+  .dot { width:8px; height:8px; border-radius:50%; background:var(--err); display:inline-block; }
+  .dot.ok { background:var(--ok); } .dot.warn { background:var(--warn); }
+  .status { display:inline-flex; align-items:center; gap:6px; font-size:12.5px; }
+  button { font:inherit; cursor:pointer; border-radius:8px; border:1px solid var(--line); background:var(--panel2);
+    color:var(--text); padding:6px 12px; font-size:12.5px; transition:background .15s,border-color .15s; }
+  button:hover { border-color:#3b577a; background:#1c2d47; }
+  button.primary { background:var(--accent2); border-color:var(--accent2); color:#04131f; font-weight:600; }
+  button.primary:hover { background:var(--accent); }
+  button.danger { color:var(--err); }
+  button.sm { padding:3px 9px; font-size:11.5px; border-radius:6px; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  input, select { width:100%; padding:8px 10px; background:#0c1628; border:1px solid var(--line); border-radius:8px;
+    color:var(--text); font:inherit; outline:none; }
+  input:focus, select:focus { border-color:var(--accent); box-shadow:0 0 0 3px rgba(56,189,248,.1); }
+  label { display:block; font-size:11.5px; color:var(--muted); margin-bottom:5px; }
+  .check { display:flex; align-items:center; gap:6px; color:var(--muted); font-size:12px; }
+  .check input { width:auto; }
+  .badge { display:inline-flex; align-items:center; gap:4px; padding:1px 8px; border-radius:999px; font-size:11px;
+    border:1px solid; line-height:18px; white-space:nowrap; }
+  .badge.http, .badge.accent { color:var(--accent); border-color:#155e75; background:#0c2a3a; }
+  .badge.tcp, .badge.purple { color:var(--purple); border-color:#4c3d85; background:#1b1638; }
   .badge.on { color:var(--ok); border-color:#1c5c46; background:#0c2a21; }
   .badge.off { color:var(--muted); border-color:#33455e; background:#151f30; }
-  .empty { padding:18px 10px; text-align:center; color:var(--muted); font-size:13px; }
-  a { color:var(--accent); text-decoration:none; }
-  .err { color:var(--err); font-size:12px; margin-top:8px; }
-  #toast { position:fixed; right:20px; bottom:20px; display:grid; gap:8px; z-index:80; }
-  .toast { background:#1c2d47; border:1px solid #3b577a; padding:9px 13px; border-radius:9px; font-size:13px; box-shadow:0 10px 30px rgba(0,0,0,.4); }
+  .badge.warn { color:var(--warn); border-color:#6b521a; background:#2a2110; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:13px; overflow:hidden; }
+  .panel-head { padding:13px 16px; border-bottom:1px solid var(--line); font-size:14px; font-weight:600;
+    display:flex; align-items:center; justify-content:space-between; gap:10px; }
+  .panel-head .hint { color:var(--muted); font-size:11.5px; font-weight:400; }
+  .panel-body { padding:14px 16px; }
+  .empty { padding:26px 14px; text-align:center; color:var(--muted); font-size:12.5px; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  .field { display:flex; flex-direction:column; }
+  .row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  .formerr { color:var(--err); font-size:12px; min-height:16px; }
+  .notice { display:flex; gap:9px; padding:11px 13px; border-radius:10px; border:1px solid #1c4a63;
+    background:rgba(14,165,233,.06); color:#a9c5dc; font-size:12.5px; line-height:1.6; }
+  .notice svg { width:16px; height:16px; flex:0 0 auto; color:var(--accent); margin-top:1px; }
+
+  /* ---- cards ---- */
+  .cards { display:grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap:14px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:13px; overflow:hidden; display:flex; flex-direction:column; }
+  .card-head { padding:13px 15px; border-bottom:1px solid var(--line); display:flex; align-items:flex-start; justify-content:space-between; gap:10px; }
+  .card-title { font-size:14px; font-weight:650; display:flex; align-items:center; gap:8px; }
+  .card-sub { color:var(--muted); font-size:11.5px; margin-top:3px; }
+  .card-body { padding:13px 15px; display:grid; gap:10px; }
+  .card-foot { padding:11px 15px; border-top:1px solid var(--line-soft); display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .svc-list { display:grid; gap:7px; }
+  .svc { display:flex; align-items:center; gap:8px; padding:8px 10px; border:1px solid var(--line-soft); border-radius:9px; background:#0e182a; }
+  .svc .name { font-weight:600; font-size:12.5px; }
+  .svc .target { color:var(--muted); font-size:11.5px; }
+  .svc .grow { flex:1; min-width:0; }
+  .map-list { display:grid; gap:7px; }
+  .map { display:flex; align-items:center; gap:8px; padding:8px 10px; border:1px solid var(--line-soft); border-radius:9px; background:#0e182a; }
+  .map a { color:var(--accent); text-decoration:none; }
+  .kv { display:flex; gap:6px; font-size:12px; color:var(--muted); }
+  .kv b { color:var(--text); font-weight:600; }
+  .metric { display:flex; gap:18px; }
+  .metric .m { font-size:12px; color:var(--muted); }
+  .metric .m b { display:block; color:var(--text); font-size:16px; font-weight:700; margin-top:1px; }
+
+  /* ---- settings ---- */
+  .conn-card { background:var(--panel); border:1px solid var(--line); border-radius:13px; overflow:hidden; }
+  .conn-head { padding:13px 15px; border-bottom:1px solid var(--line); display:flex; align-items:center; justify-content:space-between; gap:10px; }
+  .conn-body { padding:14px 15px; display:grid; gap:12px; }
+  .key-row { display:grid; grid-template-columns: 1fr 1.4fr auto auto; gap:8px; align-items:end;
+    padding:10px; border:1px solid var(--line-soft); border-radius:9px; background:#0e182a; }
+  .key-row .del { align-self:center; }
+  @media (max-width: 760px) { .key-row { grid-template-columns:1fr; } .grid2 { grid-template-columns:1fr; } }
+
+  #toast { position:fixed; right:18px; bottom:18px; display:grid; gap:8px; z-index:80; }
+  .toast { background:#1c2d47; border:1px solid #3b577a; padding:9px 13px; border-radius:9px; font-size:12.5px;
+    box-shadow:0 10px 30px rgba(0,0,0,.4); max-width:380px; }
   .toast.err { border-color:#7f2d2d; background:#2a1515; }
-  .hidden { display:none; }
+  .hidden { display:none !important; }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header>
-    <div class="brand">🛰️ natproxy <span class="sub">桌面客户端 · 接收端 / 发送端</span></div>
-    <span class="muted" style="font-size:12px">Tauri v2 · natproxy-core</span>
-  </header>
-
-  <nav class="tabs">
-    <button class="tab active" data-tab="receiver">接收端</button>
-    <button class="tab" data-tab="client">发送端</button>
-  </nav>
-
-  <!-- ===================== 接收端 ===================== -->
-  <div id="pane-receiver">
-    <section class="panel">
-      <div class="panel-head">连接服务端（receiver token）</div>
-      <div class="panel-body">
-        <div class="grid">
-          <div class="field">
-            <label for="r-server">服务端</label>
-            <input id="r-server" type="text" placeholder="127.0.0.1:7000 或 https://域名/tunnel" />
-          </div>
-          <div class="field">
-            <label for="r-token">receiver token（npr_…）</label>
-            <input id="r-token" type="password" placeholder="npr_xxxxxxxx" />
-          </div>
-          <div class="field">
-            <label for="r-ca">CA 证书（可选）</label>
-            <input id="r-ca" type="text" placeholder="tls-selfsigned.crt 的路径" />
-          </div>
-          <div class="field" style="justify-content:flex-end">
-            <label class="check"><input id="r-skip" type="checkbox" /> 跳过 TLS 证书校验（仅测试）</label>
-          </div>
-        </div>
-        <div class="row">
-          <button id="r-connect" class="primary" data-act="receiver-connect">连接</button>
-          <button id="r-disconnect" data-act="receiver-disconnect" disabled>断开</button>
-          <span class="status"><span id="r-dot" class="dot"></span><span id="r-status" class="muted">未连接</span></span>
-          <span id="r-error" class="err"></span>
-        </div>
+  <!-- custom titlebar -->
+  <div class="titlebar" id="titlebar">
+    <div class="tb-left">
+      <div class="tb-logo">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h18M12 3c2.7 2.5 4.2 5.6 4.2 9s-1.5 6.5-4.2 9c-2.7-2.5-4.2-5.6-4.2-9S9.3 5.5 12 3z"></path></svg>
       </div>
-    </section>
-
-    <section class="panel">
-      <div class="panel-head">服务端上的代理客户端</div>
-      <div class="panel-body" style="padding-top:4px">
-        <table>
-          <thead><tr><th>状态</th><th>服务名</th><th>协议</th><th>内网目标</th><th>备注</th><th>操作</th></tr></thead>
-          <tbody id="r-services"><tr><td colspan="6" class="empty">先连接服务端</td></tr></tbody>
-        </table>
-      </div>
-    </section>
-
-    <section class="panel">
-      <div class="panel-head">本地映射</div>
-      <div class="panel-body" style="padding-top:4px">
-        <table>
-          <thead><tr><th>服务</th><th>本地地址</th><th>活跃 / 累计</th><th>操作</th></tr></thead>
-          <tbody id="r-mappings"><tr><td colspan="4" class="empty">尚无本地映射</td></tr></tbody>
-        </table>
-      </div>
-    </section>
+      <span class="tb-title">natproxy</span>
+      <span>桌面客户端</span>
+    </div>
+    <div class="tb-drag" data-tauri-drag-region></div>
+    <div class="tb-controls">
+      <button class="tb-btn" id="win-min" title="最小化"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/></svg></button>
+      <button class="tb-btn" id="win-max" title="最大化"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="5" width="14" height="14" rx="1.5"/></svg></button>
+      <button class="tb-btn close" id="win-close" title="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
   </div>
 
-  <!-- ===================== 发送端 ===================== -->
-  <div id="pane-client" class="hidden">
-    <section class="panel">
-      <div class="panel-head">发送端（内网节点）：用 key 上线</div>
-      <div class="panel-body">
-        <div class="grid">
-          <div class="field">
-            <label for="c-server">服务端</label>
-            <input id="c-server" type="text" placeholder="127.0.0.1:7000 或 https://域名/tunnel" />
-          </div>
-          <div class="field">
-            <label for="c-key">key（npk_…）</label>
-            <input id="c-key" type="password" placeholder="npk_xxxxxxxx" />
-          </div>
-          <div class="field">
-            <label for="c-ca">CA 证书（可选）</label>
-            <input id="c-ca" type="text" placeholder="tls-selfsigned.crt 的路径" />
-          </div>
-          <div class="field" style="justify-content:flex-end">
-            <label class="check"><input id="c-skip" type="checkbox" /> 跳过 TLS 证书校验（仅测试）</label>
-          </div>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="logo">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h18M12 3c2.7 2.5 4.2 5.6 4.2 9s-1.5 6.5-4.2 9c-2.7-2.5-4.2-5.6-4.2-9S9.3 5.5 12 3z"></path></svg>
         </div>
-        <div class="row">
-          <button id="c-start" class="primary" data-act="client-start">启动</button>
-          <button id="c-stop" data-act="client-stop" disabled>停止</button>
-          <span class="status"><span id="c-dot" class="dot"></span><span id="c-status" class="muted">未启动</span></span>
-        </div>
-        <div class="muted" style="font-size:12px;margin-top:10px">发送端会一直自动重连；服务端的 key 配置决定它能把哪些内网服务代理出去。</div>
+        <div class="name">NAT Proxy<small>桌面客户端</small></div>
       </div>
-    </section>
+      <nav class="nav">
+        <div class="nav-label">工作区</div>
+        <button class="nav-item" data-route="receiver">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"></rect><path d="M8 21h8M12 17v4"></path></svg>
+          <span>接收端</span>
+        </button>
+        <button class="nav-item" data-route="sender">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"></path></svg>
+          <span>发送端</span>
+        </button>
+        <button class="nav-item" data-route="settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.56-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.56 1.03z"></path></svg>
+          <span>设置</span>
+        </button>
+      </nav>
+      <div class="sidebar-foot">Tauri v2 · natproxy-core</div>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <div>
+          <h1 id="page-title">接收端</h1>
+          <div class="sub" id="page-sub">把服务端上的服务映射到本地端口</div>
+        </div>
+        <div class="top-actions">
+          <span class="status"><span class="dot" id="global-dot"></span><span id="global-status" class="muted">未连接</span></span>
+          <button id="btn-start-all" class="primary sm">全部启动</button>
+          <button id="btn-stop-all" class="sm">全部停止</button>
+        </div>
+      </header>
+
+      <main class="content">
+        <!-- 接收端 -->
+        <section class="page" id="page-receiver">
+          <div class="notice">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4M12 8h.01"></path></svg>
+            <div>接收端会展示你在「设置」里配置、且被服务端批准为<strong>接收端</strong>的密钥。每个发送端一张卡片，可把它的服务映射到本地端口。</div>
+          </div>
+          <div class="cards" id="receiver-cards"></div>
+        </section>
+
+        <!-- 发送端 -->
+        <section class="page hidden" id="page-sender">
+          <div class="notice">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4M12 8h.01"></path></svg>
+            <div>发送端展示被服务端批准为<strong>发送端</strong>的密钥，以及它正在代理的本地服务状态。服务清单由服务端按密钥配置下发。</div>
+          </div>
+          <div class="cards" id="sender-cards"></div>
+        </section>
+
+        <!-- 设置 -->
+        <section class="page hidden" id="page-settings">
+          <div class="notice" id="settings-notice">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4M12 8h.01"></path></svg>
+            <div id="settings-notice-text">在这里添加服务端地址与密钥。首次使用请先填写一个服务端和一个密钥；密钥上报后需在服务端后台「设备审批」里分配为发送端或接收端。</div>
+          </div>
+          <div class="page-head" style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap">
+            <div><h2 style="font-size:15px;margin:0">服务端连接</h2><p class="muted" style="font-size:12px;margin:4px 0 0">一个服务端可配置多个密钥；保存后会自动上报并等待审批。</p></div>
+            <button id="btn-add-conn" class="primary">＋ 添加服务端</button>
+          </div>
+          <div id="conn-list" style="display:grid;gap:14px"></div>
+        </section>
+      </main>
+    </div>
   </div>
-</div>
-<div id="toast"></div>
+  <div id="toast"></div>
 
 <script>
 (function () {
   'use strict';
   const invoke = (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) || null;
+  const win = (window.__TAURI__ && window.__TAURI__.window) || null;
   const $ = (s) => document.querySelector(s);
-  let rs = null;  // receiver_status
-  let cs = null;  // client_status
+  const $$ = (s) => Array.prototype.slice.call(document.querySelectorAll(s));
 
-  function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
-  function toast(msg, err) { const el = document.createElement('div'); el.className = 'toast' + (err ? ' err' : ''); el.textContent = msg; $('#toast').appendChild(el); setTimeout(() => el.remove(), 3200); }
-  function errMsg(e) { return (e && e.message) ? e.message : String(e); }
+  let config = { connections: [] };
+  let statuses = [];   // KeyStatus[]
+  let receiverData = {}; // "conn/key" -> { services, mappings }
+  let route = 'receiver';
+  let timer = null;
 
-  // -- tabs --
-  document.querySelectorAll('.tab').forEach((b) => b.addEventListener('click', () => {
-    document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x === b));
-    $('#pane-receiver').classList.toggle('hidden', b.dataset.tab !== 'receiver');
-    $('#pane-client').classList.toggle('hidden', b.dataset.tab !== 'client');
-  }));
+  const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+  const errMsg = (e) => (e && e.message) ? e.message : String(e);
+  function toast(msg, err) { const el = document.createElement('div'); el.className='toast'+(err?' err':''); el.textContent=msg; $('#toast').appendChild(el); setTimeout(()=>el.remove(),3400); }
+  const sk = (c, k) => c + '/' + k;
+  const roleLabel = (r) => r === 'client' ? '发送端' : (r === 'receiver' ? '接收端' : '待审批');
+  const stateLabel = (s) => ({ idle:'未启动', registering:'上报中', pending:'等待审批', connecting:'连接中', online:'在线', error:'异常', denied:'已拒绝' }[s] || s);
+  const stateDot = (s) => s === 'online' ? 'ok' : (s === 'pending' || s === 'connecting' || s === 'registering' ? 'warn' : '');
+
+  // ---- titlebar ----
+  if (win && win.getCurrentWindow) {
+    const w = win.getCurrentWindow();
+    $('#win-min').addEventListener('click', () => w.minimize());
+    $('#win-max').addEventListener('click', () => w.toggleMaximize());
+    $('#win-close').addEventListener('click', () => w.close());
+  } else {
+    ['win-min','win-max','win-close'].forEach((id)=>{ const b=$('#'+id); if(b) b.style.display='none'; });
+  }
+
+  // ---- routing ----
+  const ROUTES = {
+    receiver: { title:'接收端', sub:'把服务端上的服务映射到本地端口' },
+    sender: { title:'发送端', sub:'把本机内网服务代理到服务端' },
+    settings: { title:'设置', sub:'服务端地址、密钥与连接管理' }
+  };
+  function setRoute(r) {
+    if (!ROUTES[r]) r = 'receiver';
+    route = r;
+    $$('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.route === r));
+    $('#page-title').textContent = ROUTES[r].title;
+    $('#page-sub').textContent = ROUTES[r].sub;
+    $$('.page').forEach((p) => p.classList.toggle('hidden', p.id !== 'page-' + r));
+    render();
+  }
+  $$('.nav-item').forEach((b) => b.addEventListener('click', () => setRoute(b.dataset.route)));
+
+  // ---- config <-> runtime ----
+  async function loadConfig() {
+    if (!invoke) return;
+    try { config = await invoke('get_config'); } catch (e) { toast(errMsg(e), true); }
+    if (!config.connections) config.connections = [];
+  }
+  async function persist() {
+    if (!invoke) return;
+    try { config = await invoke('save_config_cmd', { config }); } catch (e) { toast(errMsg(e), true); }
+  }
+  function hasConfig() {
+    return (config.connections || []).some((c) => (c.server || '').trim() && (c.keys || []).some((k) => (k.key || '').trim()));
+  }
+
+  async function refreshStatus() {
+    if (!invoke) return;
+    try { statuses = await invoke('key_status'); } catch (e) { statuses = []; }
+    // fetch receiver services/mappings for online receiver keys
+    const next = {};
+    for (const st of statuses) {
+      if (st.role === 'receiver' && st.state === 'online') {
+        try {
+          const services = await invoke('receiver_services', { connId: st.conn_id, keyId: st.key_id });
+          const mappings = await invoke('receiver_mappings', { connId: st.conn_id, keyId: st.key_id });
+          next[sk(st.conn_id, st.key_id)] = { services, mappings };
+        } catch (e) { next[sk(st.conn_id, st.key_id)] = { services: [], mappings: [] }; }
+      }
+    }
+    receiverData = next;
+    render();
+  }
+
+  function connName(id) {
+    const c = (config.connections || []).find((x) => x.id === id);
+    return c ? (c.name || c.server) : id;
+  }
+  function keyNote(id, keyId) {
+    const c = (config.connections || []).find((x) => x.id === id);
+    const k = c && (c.keys || []).find((x) => x.id === keyId);
+    return k ? (k.note || '') : '';
+  }
+
+  // ---- render ----
+  function render() {
+    renderGlobal();
+    if (route === 'receiver') renderReceiver();
+    else if (route === 'sender') renderSender();
+    else renderSettings();
+  }
+
+  function renderGlobal() {
+    const online = statuses.filter((s) => s.state === 'online').length;
+    const pending = statuses.filter((s) => s.state === 'pending').length;
+    $('#global-dot').className = 'dot ' + (online > 0 ? 'ok' : (pending > 0 ? 'warn' : ''));
+    $('#global-status').textContent = statuses.length === 0 ? '未配置' :
+      (online + ' 在线' + (pending ? ' · ' + pending + ' 待审批' : ''));
+  }
+
+  function cardHead(title, sub, dotClass) {
+    return '<div class="card-head"><div><div class="card-title"><span class="dot ' + dotClass + '"></span>' + esc(title) + '</div>' +
+      (sub ? '<div class="card-sub">' + sub + '</div>' : '') + '</div></div>';
+  }
 
   function renderReceiver() {
-    const s = rs || { has_session: false, connected: false, server: '', services: [], mappings: [] };
-    $('#r-dot').classList.toggle('ok', !!s.connected);
-    $('#r-status').textContent = s.has_session ? (s.connected ? ('已连接 ' + s.server) : ('连接中 / 重连中… ' + s.server)) : '未连接';
-    $('#r-error').textContent = s.error || '';
-    $('#r-disconnect').disabled = !s.has_session;
-
-    const tb = $('#r-services');
-    if (!s.services || !s.services.length) {
-      tb.innerHTML = '<tr><td colspan="6" class="empty">' + (s.has_session ? '没有可用服务（先在内网客户端上用 key 上线）' : '先连接服务端') + '</td></tr>';
-    } else {
-      tb.innerHTML = s.services.map((v) => {
-        const proto = '<span class="badge ' + esc(v.protocol) + '">' + esc(v.protocol) + '</span>';
-        const on = v.online ? '<span class="badge on">● 在线</span>' : '<span class="badge off">○ 离线</span>';
-        const btn = '<button class="primary" data-act="receiver-map" data-svc="' + esc(v.name) + '"' + (v.online ? '' : ' disabled') + '>映射到本地</button>';
-        return '<tr><td>' + on + '</td><td><b>' + esc(v.name) + '</b></td><td>' + proto + '</td><td class="mono">' + esc(v.target) + '</td><td class="muted">' + esc(v.note || '') + '</td><td>' + btn + '</td></tr>';
-      }).join('');
+    const host = $('#receiver-cards');
+    const recv = statuses.filter((s) => s.role === 'receiver');
+    if (!recv.length) {
+      host.innerHTML = '<div class="panel"><div class="empty">还没有被批准为接收端的密钥。到「设置」添加服务端与密钥，并在服务端后台把它分配为接收端。</div></div>';
+      return;
     }
-
-    const mt = $('#r-mappings');
-    if (!s.mappings || !s.mappings.length) {
-      mt.innerHTML = '<tr><td colspan="4" class="empty">尚无本地映射</td></tr>';
-    } else {
-      mt.innerHTML = s.mappings.map((m) => {
-        const svc = (s.services || []).find((x) => x.name === m.service);
-        let addr = esc(m.local_addr);
+    host.innerHTML = recv.map((st) => {
+      const data = receiverData[sk(st.conn_id, st.key_id)] || { services: [], mappings: [] };
+      const services = data.services || [];
+      const mappings = data.mappings || [];
+      const svcRows = services.length ? services.map((v) => {
+        const mapped = mappings.some((m) => m.service === v.name);
+        return '<div class="svc"><span class="badge ' + esc(v.protocol) + '">' + esc(v.protocol) + '</span>' +
+          '<div class="grow"><div class="name">' + esc(v.name) + '</div><div class="target mono">' + esc(v.target) + '</div></div>' +
+          (v.online ? '<span class="badge on">在线</span>' : '<span class="badge off">离线</span>') +
+          '<button class="sm primary" data-act="map" data-conn="' + esc(st.conn_id) + '" data-key="' + esc(st.key_id) + '" data-svc="' + esc(v.name) + '"' + (v.online && !mapped ? '' : ' disabled') + '>' + (mapped ? '已映射' : '映射') + '</button></div>';
+      }).join('') : '<div class="muted" style="font-size:12px">暂无可用服务（发送端离线或未配置服务）</div>';
+      const mapRows = mappings.length ? mappings.map((m) => {
+        const svc = services.find((x) => x.name === m.service);
+        let addr = '<span class="mono">' + esc(m.local_addr) + '</span>';
         if (svc && svc.protocol === 'http') addr = '<a class="mono" href="http://' + esc(m.local_addr) + '" target="_blank" rel="noreferrer">http://' + esc(m.local_addr) + '</a>';
-        return '<tr><td><b>' + esc(m.service) + '</b></td><td>' + addr + '</td><td class="muted">' + m.active_conns + ' / ' + m.total_conns + '</td><td><button class="danger" data-act="receiver-unmap" data-id="' + esc(m.id) + '">停止</button></td></tr>';
-      }).join('');
+        return '<div class="map"><span class="grow"><b>' + esc(m.service) + '</b> → ' + addr + '</span>' +
+          '<span class="muted" style="font-size:11.5px">' + m.active_conns + ' / ' + m.total_conns + '</span>' +
+          '<button class="sm danger" data-act="unmap" data-conn="' + esc(st.conn_id) + '" data-key="' + esc(st.key_id) + '" data-id="' + esc(m.id) + '">停止</button></div>';
+      }).join('') : '<div class="muted" style="font-size:12px">尚无本地映射</div>';
+      return '<div class="card">' + cardHead(connName(st.conn_id), '<span class="mono">' + esc(st.key_masked) + '</span> · ' + esc(stateLabel(st.state)), stateDot(st.state)) +
+        '<div class="card-body"><div class="muted" style="font-size:11.5px">服务端上的发送端服务</div><div class="svc-list">' + svcRows + '</div>' +
+        '<div class="muted" style="font-size:11.5px;margin-top:4px">本地映射</div><div class="map-list">' + mapRows + '</div></div>' +
+        '<div class="card-foot"><button class="sm" data-act="restart" data-conn="' + esc(st.conn_id) + '" data-key="' + esc(st.key_id) + '">重新连接</button>' +
+        (st.error ? '<span class="formerr" style="margin:0">' + esc(st.error) + '</span>' : '') + '</div></div>';
+    }).join('');
+  }
+
+  function renderSender() {
+    const host = $('#sender-cards');
+    const senders = statuses.filter((s) => s.role === 'client');
+    if (!senders.length) {
+      host.innerHTML = '<div class="panel"><div class="empty">还没有被批准为发送端的密钥。到「设置」添加服务端与密钥，并在服务端后台把它分配为发送端。</div></div>';
+      return;
     }
+    host.innerHTML = senders.map((st) => {
+      const services = st.services || [];
+      const svcRows = services.length ? services.map((v) =>
+        '<div class="svc"><span class="badge ' + esc(v.protocol) + '">' + esc(v.protocol) + '</span>' +
+        '<div class="grow"><div class="name">' + esc(v.name) + '</div><div class="target mono">→ ' + esc(v.target) + '</div></div>' +
+        '<span class="badge on">已代理</span></div>'
+      ).join('') : '<div class="muted" style="font-size:12px">该密钥在服务端还没有配置服务</div>';
+      return '<div class="card">' + cardHead(connName(st.conn_id), '<span class="mono">' + esc(st.key_masked) + '</span> · ' + esc(stateLabel(st.state)), stateDot(st.state)) +
+        '<div class="card-body"><div class="metric">' +
+        '<div class="m"><b>' + services.length + '</b>代理服务</div>' +
+        '<div class="m"><b>' + st.streams_active + '</b>活跃流</div>' +
+        '<div class="m"><b>' + st.streams_total + '</b>累计流</div></div>' +
+        '<div class="muted" style="font-size:11.5px;margin-top:4px">正在代理的本地服务</div><div class="svc-list">' + svcRows + '</div></div>' +
+        '<div class="card-foot"><button class="sm" data-act="restart" data-conn="' + esc(st.conn_id) + '" data-key="' + esc(st.key_id) + '">重新连接</button>' +
+        (st.error ? '<span class="formerr" style="margin:0">' + esc(st.error) + '</span>' : '') + '</div></div>';
+    }).join('');
   }
 
-  function renderClient() {
-    cs = cs || { running: false };
-    $('#c-dot').classList.toggle('ok', !!cs.running);
-    $('#c-status').textContent = cs.running ? ('运行中 · ' + (cs.server || '')) : '未启动';
-    $('#c-stop').disabled = !cs.running;
-    $('#c-start').disabled = !!cs.running;
+  function renderSettings() {
+    const host = $('#conn-list');
+    if (!config.connections || !config.connections.length) {
+      host.innerHTML = '<div class="panel"><div class="empty">还没有服务端连接，点击右上角「＋ 添加服务端」开始配置。</div></div>';
+      return;
+    }
+    host.innerHTML = config.connections.map((c, ci) => {
+      const keys = (c.keys || []).map((k, ki) => {
+        const st = statuses.find((s) => s.conn_id === c.id && s.key_id === k.id);
+        const badge = st ? ('<span class="badge ' + (st.state === 'online' ? 'on' : (st.state === 'pending' ? 'warn' : 'off')) + '">' + esc(roleLabel(st.role) + ' · ' + stateLabel(st.state)) + '</span>') : '';
+        return '<div class="key-row">' +
+          '<div><label>备注</label><input data-conn="' + ci + '" data-key="' + ki + '" data-field="note" value="' + esc(k.note || '') + '" placeholder="例如：公司电脑"></div>' +
+          '<div><label>密钥（npk_…）</label><input data-conn="' + ci + '" data-key="' + ki + '" data-field="key" value="' + esc(k.key || '') + '" placeholder="npk_xxxxxxxx"></div>' +
+          '<div style="align-self:center">' + badge + '</div>' +
+          '<div class="del"><button class="sm danger" data-act="del-key" data-conn="' + ci + '" data-key="' + ki + '">删除</button></div>' +
+        '</div>';
+      }).join('');
+      return '<div class="conn-card">' +
+        '<div class="conn-head"><div style="font-weight:600">服务端连接 ' + (ci + 1) + '</div>' +
+        '<button class="sm danger" data-act="del-conn" data-conn="' + ci + '">删除此服务端</button></div>' +
+        '<div class="conn-body">' +
+        '<div class="grid2">' +
+          '<div class="field"><label>名称（可选）</label><input data-conn="' + ci + '" data-field="name" value="' + esc(c.name || '') + '" placeholder="例如：公司内网"></div>' +
+          '<div class="field"><label>服务端地址</label><input data-conn="' + ci + '" data-field="server" value="' + esc(c.server || '') + '" placeholder="127.0.0.1:7000 或 https://域名/tunnel"></div>' +
+          '<div class="field"><label>CA 证书路径（可选）</label><input data-conn="' + ci + '" data-field="tls_ca" value="' + esc(c.tls_ca || '') + '" placeholder="tls-selfsigned.crt 的路径"></div>' +
+          '<div class="field" style="justify-content:flex-end"><label class="check"><input type="checkbox" data-conn="' + ci + '" data-field="tls_skip_verify"' + (c.tls_skip_verify ? ' checked' : '') + '> 跳过 TLS 证书校验（仅测试）</label></div>' +
+        '</div>' +
+        '<div><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><span class="muted" style="font-size:12px">密钥</span>' +
+        '<button class="sm" data-act="add-key" data-conn="' + ci + '">＋ 添加密钥</button></div>' +
+        (keys || '<div class="muted" style="font-size:12px">还没有密钥</div>') + '</div>' +
+        '</div></div>';
+    }).join('');
   }
 
-  async function refreshReceiver() {
-    if (!invoke) return;
-    try { rs = await invoke('receiver_status'); } catch (e) { rs = null; }
-    renderReceiver();
-  }
-  async function refreshClient() {
-    if (!invoke) return;
-    try { cs = await invoke('client_status'); } catch (e) { cs = null; }
-    renderClient();
-  }
+  // ---- settings input handling ----
+  document.addEventListener('input', (ev) => {
+    const el = ev.target;
+    const ci = el.getAttribute('data-conn');
+    if (ci == null) return;
+    const c = config.connections[Number(ci)];
+    if (!c) return;
+    const field = el.getAttribute('data-field');
+    const ki = el.getAttribute('data-key');
+    if (ki != null) {
+      const k = c.keys[Number(ki)];
+      if (k) k[field] = el.value;
+    } else if (field === 'tls_skip_verify') {
+      c.tls_skip_verify = el.checked;
+    } else {
+      c[field] = el.value;
+    }
+  });
+  document.addEventListener('change', (ev) => {
+    const el = ev.target;
+    const ci = el.getAttribute('data-conn');
+    if (ci == null) return;
+    const c = config.connections[Number(ci)];
+    if (!c) return;
+    if (el.getAttribute('data-field') === 'tls_skip_verify') c.tls_skip_verify = el.checked;
+  });
 
+  // ---- actions ----
   document.addEventListener('click', async (ev) => {
     const el = ev.target.closest('[data-act]');
-    if (!el) return;
+    if (!el || el.disabled) return;
     const act = el.dataset.act;
+    const ci = el.dataset.conn;
     try {
-      if (act === 'receiver-connect') {
-        el.disabled = true;
-        await invoke('receiver_connect', {
-          server: $('#r-server').value,
-          token: $('#r-token').value,
-          tlsCa: $('#r-ca').value || null,
-          tlsSkipVerify: $('#r-skip').checked,
-        });
-        toast('已连接服务端');
-        await refreshReceiver();
-        el.disabled = false;
-      } else if (act === 'receiver-disconnect') {
-        await invoke('receiver_disconnect');
-        toast('已断开');
-        await refreshReceiver();
-      } else if (act === 'receiver-map') {
-        const r = await invoke('receiver_add_mapping', { service: el.dataset.svc });
+      if (act === 'map') {
+        const r = await invoke('receiver_add_mapping', { connId: el.dataset.conn, keyId: el.dataset.key, service: el.dataset.svc });
         toast('已映射：' + r.local_addr);
-        await refreshReceiver();
-      } else if (act === 'receiver-unmap') {
-        await invoke('receiver_remove_mapping', { id: el.dataset.id });
+        await refreshStatus();
+      } else if (act === 'unmap') {
+        await invoke('receiver_remove_mapping', { connId: el.dataset.conn, keyId: el.dataset.key, id: el.dataset.id });
         toast('已停止映射');
-        await refreshReceiver();
-      } else if (act === 'client-start') {
-        await invoke('client_start', {
-          server: $('#c-server').value,
-          key: $('#c-key').value,
-          tlsCa: $('#c-ca').value || null,
-          tlsSkipVerify: $('#c-skip').checked,
-        });
-        toast('发送端已启动');
-        await refreshClient();
-      } else if (act === 'client-stop') {
-        await invoke('client_stop');
-        toast('发送端已停止');
-        await refreshClient();
+        await refreshStatus();
+      } else if (act === 'restart') {
+        await invoke('stop_key_cmd', { connId: el.dataset.conn, keyId: el.dataset.key });
+        await invoke('start_key', { connId: el.dataset.conn, keyId: el.dataset.key });
+        toast('正在重新连接…');
+        await refreshStatus();
+      } else if (act === 'add-key') {
+        const c = config.connections[Number(ci)];
+        c.keys.push({ id: '', key: '', note: '', enabled: true });
+        await persist(); renderSettings();
+      } else if (act === 'del-key') {
+        const c = config.connections[Number(ci)];
+        c.keys.splice(Number(el.dataset.key), 1);
+        await persist(); renderSettings();
+      } else if (act === 'del-conn') {
+        if (!confirm('删除这个服务端连接？')) return;
+        config.connections.splice(Number(ci), 1);
+        await persist(); renderSettings();
       }
-    } catch (e) {
-      toast(errMsg(e), true);
-      el.disabled = false;
-      await refreshReceiver(); await refreshClient();
+    } catch (e) { toast(errMsg(e), true); }
+  });
+
+  $('#btn-add-conn').addEventListener('click', async () => {
+    config.connections.push({ id: '', name: '', server: '', tls_ca: '', tls_skip_verify: false, keys: [{ id: '', key: '', note: '', enabled: true }] });
+    await persist(); renderSettings();
+    const inputs = $$('#conn-list input[data-field="server"]');
+    if (inputs.length) inputs[inputs.length - 1].focus();
+  });
+
+  // save on blur of settings inputs, then start keys
+  document.addEventListener('focusout', async (ev) => {
+    const el = ev.target;
+    if (el.getAttribute && el.getAttribute('data-conn') != null) {
+      await persist();
     }
   });
 
-  if (!invoke) {
-    document.body.insertAdjacentHTML('afterbegin', '<div style="padding:10px 22px;color:#f87171">未发现 Tauri IPC（请用 npm run tauri dev 或打包后的应用打开本页）</div>');
-  } else {
-    refreshReceiver(); refreshClient();
-    setInterval(refreshReceiver, 1500);
-    setInterval(refreshClient, 1500);
+  $('#btn-start-all').addEventListener('click', async () => {
+    if (!hasConfig()) { toast('请先在设置里填写服务端与密钥', true); setRoute('settings'); return; }
+    await persist();
+    try { await invoke('start_all'); toast('已开始上报，等待服务端审批'); } catch (e) { toast(errMsg(e), true); }
+    await refreshStatus();
+  });
+  $('#btn-stop-all').addEventListener('click', async () => {
+    try { await invoke('stop_all'); toast('已全部停止'); } catch (e) { toast(errMsg(e), true); }
+    await refreshStatus();
+  });
+
+  // ---- boot ----
+  async function boot() {
+    if (!invoke) {
+      document.body.insertAdjacentHTML('afterbegin', '<div style="padding:10px 20px;color:#f87171">未发现 Tauri IPC（请用 npm run tauri dev 或打包后的应用打开本页）</div>');
+      return;
+    }
+    await loadConfig();
+    // First run / no config: force the settings page.
+    if (!hasConfig()) {
+      setRoute('settings');
+      $('#settings-notice-text').innerHTML = '<strong>首次使用</strong>：请先添加一个服务端地址和密钥。保存后客户端会把本机信息上报给服务端，需在服务端后台「设备审批」里把它分配为发送端或接收端。';
+    } else {
+      setRoute('receiver');
+      // auto-start configured keys
+      try { await invoke('start_all'); } catch (e) {}
+    }
+    await refreshStatus();
+    timer = setInterval(refreshStatus, 2000);
   }
+  boot();
 })();
 </script>
 </body>

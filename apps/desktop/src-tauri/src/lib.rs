@@ -1,37 +1,141 @@
 //! natproxy desktop (Tauri v2) backend.
 //!
-//! 两个角色都复用 `natproxy-core`：
-//!   * 接收端：`Receiver::new` → `run`（control loop）→ `services` / `add_mapping`
-//!   * 发送端：`run_client(ClientConfig, cancel)`
+//! 桌面端把「服务端连接」抽象成一条条连接（connection）：每条连接指向一个
+//! 服务端地址，可挂多个 key。每个 key 会先向服务端上报机器信息（设备注册），
+//! 由管理员在服务端后台审批并分配角色（发送端 / 接收端），然后按分配的角色
+//! 自动上线：
+//!   * 发送端（client）：`run_client`，把内网服务代理出去
+//!   * 接收端（receiver）：`Receiver`，把服务映射到本地端口
 //!
-//! 前端是 `apps/desktop/web/index.html`，通过 Tauri 的 `invoke` 调这些 command。
+//! 配置（服务端地址 / key / CA 等）持久化到应用配置目录的 `config.json`。
 
-use std::sync::Mutex;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use natproxy_core::client::{run_client, ClientConfig};
+use natproxy_core::client::{run_client, ClientConfig, SenderStatus};
+use natproxy_core::device::{wait_for_approval, DeviceInfo, DeviceRole};
 use natproxy_core::receiver::{MappingInfo, Receiver, ReceiverConfig};
 use natproxy_core::transport::DialOptions;
 use natproxy_core::wire::ServiceInfo;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::State;
 use tokio_util::sync::CancellationToken;
 
+// --- persisted config -------------------------------------------------------
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct KeyConfig {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub note: String,
+    /// auto-start this key once approved (default true)
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ConnectionConfig {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub server: String,
+    #[serde(default)]
+    pub tls_ca: Option<String>,
+    #[serde(default)]
+    pub tls_skip_verify: bool,
+    #[serde(default)]
+    pub keys: Vec<KeyConfig>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct AppConfig {
+    #[serde(default)]
+    pub connections: Vec<ConnectionConfig>,
+}
+
+fn config_path() -> PathBuf {
+    let base = std::env::var("NATPROXY_DESKTOP_CONFIG_DIR")
+        .ok()
+        .map(PathBuf::from)
+        .or_else(|| dirs_config_dir())
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("config.json")
+}
+
+fn dirs_config_dir() -> Option<PathBuf> {
+    // Minimal cross-platform config dir without extra deps.
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            return Some(PathBuf::from(home).join("Library/Application Support/natproxy"));
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            return Some(PathBuf::from(appdata).join("natproxy"));
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+            return Some(PathBuf::from(xdg).join("natproxy"));
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            return Some(PathBuf::from(home).join(".config/natproxy"));
+        }
+    }
+    None
+}
+
+fn load_config() -> AppConfig {
+    let p = config_path();
+    match std::fs::read(&p) {
+        Ok(b) => serde_json::from_slice(&b).unwrap_or_default(),
+        Err(_) => AppConfig::default(),
+    }
+}
+
+fn save_config(cfg: &AppConfig) -> Result<(), String> {
+    let p = config_path();
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("创建配置目录失败: {e}"))?;
+    }
+    let b = serde_json::to_vec_pretty(cfg).map_err(|e| e.to_string())?;
+    let tmp = p.with_extension("json.tmp");
+    std::fs::write(&tmp, &b).map_err(|e| format!("写配置失败: {e}"))?;
+    std::fs::rename(&tmp, &p).map_err(|e| format!("保存配置失败: {e}"))?;
+    Ok(())
+}
+
+// --- runtime state ----------------------------------------------------------
+
 #[derive(Default)]
 pub struct AppState {
-    receiver: Mutex<Option<ReceiverSession>>,
-    client: Mutex<Option<ClientSession>>,
+    config: Mutex<AppConfig>,
+    /// runtime sessions keyed by "connID/keyID"
+    sessions: Mutex<BTreeMap<String, Session>>,
 }
 
-struct ReceiverSession {
-    rx: Receiver,
+struct Session {
     cancel: CancellationToken,
-}
-
-struct ClientSession {
-    cancel: CancellationToken,
-    server: String,
-    key: String,
+    receiver: Arc<tokio::sync::Mutex<Option<Receiver>>>,
+    sender_status: Option<Arc<SenderStatus>>,
+    /// last known device role once approved
+    role: Arc<Mutex<Option<DeviceRole>>>,
+    /// last error / status text for the UI
+    last_error: Arc<Mutex<Option<String>>>,
 }
 
 fn dial_options(tls_ca: Option<String>, tls_skip_verify: bool) -> DialOptions {
@@ -51,234 +155,390 @@ fn dial_options(tls_ca: Option<String>, tls_skip_verify: bool) -> DialOptions {
     }
 }
 
+fn session_key(conn_id: &str, key_id: &str) -> String {
+    format!("{conn_id}/{key_id}")
+}
+
+fn new_id(prefix: &str) -> String {
+    let n = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{prefix}{n:x}")
+}
+
+// --- config commands --------------------------------------------------------
+
+#[tauri::command]
+fn get_config(state: State<'_, AppState>) -> AppConfig {
+    state.config.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn save_config_cmd(state: State<'_, AppState>, config: AppConfig) -> Result<AppConfig, String> {
+    let mut cfg = config;
+    // assign ids to new connections / keys
+    for c in cfg.connections.iter_mut() {
+        if c.id.is_empty() {
+            c.id = new_id("c_");
+        }
+        if c.name.trim().is_empty() {
+            c.name = c.server.clone();
+        }
+        for k in c.keys.iter_mut() {
+            if k.id.is_empty() {
+                k.id = new_id("k_");
+            }
+        }
+    }
+    save_config(&cfg)?;
+    *state.config.lock().unwrap() = cfg.clone();
+    Ok(cfg)
+}
+
+// --- connection / key runtime ----------------------------------------------
+
 #[derive(Serialize)]
-struct ReceiverState {
-    has_session: bool,
-    connected: bool,
-    server: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+struct KeyStatus {
+    conn_id: String,
+    key_id: String,
+    key_masked: String,
+    role: Option<String>,
+    state: String, // idle | registering | pending | connecting | online | error | denied
     error: Option<String>,
     services: Vec<ServiceInfo>,
     mappings: Vec<MappingInfo>,
+    streams_total: u64,
+    streams_active: u64,
 }
 
-fn empty_receiver_state() -> ReceiverState {
-    ReceiverState {
-        has_session: false,
-        connected: false,
-        server: String::new(),
-        error: None,
-        services: Vec::new(),
-        mappings: Vec::new(),
+fn mask_key(k: &str) -> String {
+    let k = k.trim();
+    if k.len() <= 10 {
+        return "••••".into();
     }
+    format!("{}…{}", &k[..6], &k[k.len() - 4..])
+}
+
+/// Start one key: register the device, wait for approval, then run the
+/// assigned role. Runs in the background until cancelled.
+fn spawn_key(
+    state: &AppState,
+    conn: &ConnectionConfig,
+    key: &KeyConfig,
+) -> Result<(), String> {
+    let sk = session_key(&conn.id, &key.id);
+    // stop any existing session for this key
+    if let Some(old) = state.sessions.lock().unwrap().remove(&sk) {
+        old.cancel.cancel();
+    }
+    let server = conn.server.trim().to_string();
+    let keyval = key.key.trim().to_string();
+    if server.is_empty() {
+        return Err("服务端地址为空".into());
+    }
+    if keyval.is_empty() {
+        return Err("密钥为空".into());
+    }
+
+    let dial = dial_options(conn.tls_ca.clone(), conn.tls_skip_verify);
+    let info = DeviceInfo::local();
+    let cancel = CancellationToken::new();
+    let role_slot: Arc<Mutex<Option<DeviceRole>>> = Arc::new(Mutex::new(None));
+    let err_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let sender_status: Arc<SenderStatus> = Arc::new(SenderStatus::default());
+
+    let rx_slot: Arc<tokio::sync::Mutex<Option<Receiver>>> =
+        Arc::new(tokio::sync::Mutex::new(None));
+    let (role_slot2, err_slot2, sender2, cancel2, rx_slot2) = (
+        role_slot.clone(),
+        err_slot.clone(),
+        sender_status.clone(),
+        cancel.clone(),
+        rx_slot.clone(),
+    );
+    let server2 = server.clone();
+    let keyval2 = keyval.clone();
+    let info2 = info.clone();
+    let dial2 = dial.clone();
+
+    tauri::async_runtime::spawn(async move {
+        let role = match wait_for_approval(&server2, &keyval2, &info2, &dial2, &cancel2).await {
+            Ok(r) => r,
+            Err(e) => {
+                *err_slot2.lock().unwrap() = Some(format!("{e:#}"));
+                return;
+            }
+        };
+        if cancel2.is_cancelled() {
+            return;
+        }
+        *role_slot2.lock().unwrap() = Some(role);
+        match role {
+            DeviceRole::Client => {
+                let cfg = ClientConfig {
+                    server: server2.clone(),
+                    key: keyval2.clone(),
+                    dial: dial2.clone(),
+                    machine_id: info2.machine_id.clone(),
+                    status: Some(sender2.clone()),
+                };
+                if let Err(e) = run_client(cfg, cancel2.clone()).await {
+                    *err_slot2.lock().unwrap() = Some(format!("{e:#}"));
+                }
+            }
+            DeviceRole::Receiver => {
+                let rx = Receiver::new(ReceiverConfig {
+                    server: server2.clone(),
+                    token: keyval2.clone(),
+                    ui_listen: None,
+                    dial: dial2.clone(),
+                    initial_maps: Vec::new(),
+                    machine_id: info2.machine_id.clone(),
+                });
+                *rx_slot2.lock().await = Some(rx.clone());
+                if let Err(e) = rx.run(cancel2.clone()).await {
+                    *err_slot2.lock().unwrap() = Some(format!("{e:#}"));
+                }
+            }
+        }
+    });
+
+    let session = Session {
+        cancel,
+        receiver: rx_slot,
+        sender_status: Some(sender_status),
+        role: role_slot,
+        last_error: err_slot,
+    };
+    state.sessions.lock().unwrap().insert(sk, session);
+    Ok(())
+}
+
+fn stop_key(state: &AppState, conn_id: &str, key_id: &str) {
+    let sk = session_key(conn_id, key_id);
+    if let Some(s) = state.sessions.lock().unwrap().remove(&sk) {
+        s.cancel.cancel();
+    }
+}
+
+#[tauri::command]
+fn start_key(state: State<'_, AppState>, conn_id: String, key_id: String) -> Result<(), String> {
+    let cfg = state.config.lock().unwrap().clone();
+    let conn = cfg
+        .connections
+        .iter()
+        .find(|c| c.id == conn_id)
+        .ok_or_else(|| "连接不存在".to_string())?;
+    let key = conn
+        .keys
+        .iter()
+        .find(|k| k.id == key_id)
+        .ok_or_else(|| "密钥不存在".to_string())?;
+    spawn_key(&state, conn, key)
+}
+
+#[tauri::command]
+fn stop_key_cmd(state: State<'_, AppState>, conn_id: String, key_id: String) {
+    stop_key(&state, &conn_id, &key_id);
+}
+
+#[tauri::command]
+fn start_all(state: State<'_, AppState>) -> Result<(), String> {
+    let cfg = state.config.lock().unwrap().clone();
+    for conn in cfg.connections.iter() {
+        for key in conn.keys.iter() {
+            if key.enabled {
+                let _ = spawn_key(&state, conn, key);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn stop_all(state: State<'_, AppState>) {
+    let mut sessions = state.sessions.lock().unwrap();
+    for (_, s) in sessions.iter() {
+        s.cancel.cancel();
+    }
+    sessions.clear();
+}
+
+#[tauri::command]
+async fn key_status(state: State<'_, AppState>) -> Result<Vec<KeyStatus>, String> {
+    let cfg = state.config.lock().unwrap().clone();
+    let sessions: Vec<(String, Option<DeviceRole>, Option<String>, Option<Arc<SenderStatus>>)> = {
+        let guard = state.sessions.lock().unwrap();
+        guard
+            .iter()
+            .map(|(sk, s)| {
+                (
+                    sk.clone(),
+                    *s.role.lock().unwrap(),
+                    s.last_error.lock().unwrap().clone(),
+                    s.sender_status.clone(),
+                )
+            })
+            .collect()
+    };
+    let mut out = Vec::new();
+    for conn in cfg.connections.iter() {
+        for key in conn.keys.iter() {
+            let sk = session_key(&conn.id, &key.id);
+            let sess = sessions.iter().find(|(k, ..)| *k == sk);
+            let mut st = KeyStatus {
+                conn_id: conn.id.clone(),
+                key_id: key.id.clone(),
+                key_masked: mask_key(&key.key),
+                role: None,
+                state: "idle".into(),
+                error: None,
+                services: Vec::new(),
+                mappings: Vec::new(),
+                streams_total: 0,
+                streams_active: 0,
+            };
+            if let Some((_, role, err, sender)) = sess {
+                st.error = err.clone();
+                if let Some(r) = role {
+                    st.role = Some(r.as_str().to_string());
+                    match r {
+                        DeviceRole::Client => {
+                            if let Some(s) = sender {
+                                let snap = s.snapshot();
+                                st.services = snap.services;
+                                st.streams_total = snap.streams_total;
+                                st.streams_active = snap.streams_active;
+                                st.state = if snap.connected { "online".into() } else { "connecting".into() };
+                            }
+                        }
+                        DeviceRole::Receiver => {
+                            // receiver services are fetched separately below
+                            st.state = "online".into();
+                        }
+                    }
+                } else if st.error.is_some() {
+                    st.state = "error".into();
+                } else {
+                    st.state = "pending".into();
+                }
+            }
+            out.push(st);
+        }
+    }
+    Ok(out)
 }
 
 // --- receiver commands ------------------------------------------------------
 
 #[tauri::command]
-async fn receiver_connect(
+async fn receiver_services(
     state: State<'_, AppState>,
-    server: String,
-    token: String,
-    tls_ca: Option<String>,
-    tls_skip_verify: bool,
-) -> Result<(), String> {
-    let server = server.trim().to_string();
-    let token = token.trim().to_string();
-    if server.is_empty() {
-        return Err("server 不能为空".into());
-    }
-    if token.is_empty() {
-        return Err("token 不能为空（是 receiver token，不是 admin token）".into());
-    }
-
-    if let Some(old) = state.receiver.lock().unwrap().take() {
-        old.cancel.cancel();
-    }
-
-    let rx = Receiver::new(ReceiverConfig {
-        server: server.clone(),
-        token,
-        ui_listen: None,
-        dial: dial_options(tls_ca, tls_skip_verify),
-        initial_maps: Vec::new(),
-    });
-    let cancel = CancellationToken::new();
-    let task_rx = rx.clone();
-    let task_cancel = cancel.clone();
-    tauri::async_runtime::spawn(async move {
-        if let Err(e) = task_rx.run(task_cancel).await {
-            eprintln!("[receiver] {e:#}");
-        }
-    });
-
-    if rx.wait_connected(Duration::from_secs(5)).await {
-        *state.receiver.lock().unwrap() = Some(ReceiverSession { rx, cancel });
-        Ok(())
-    } else {
-        cancel.cancel();
-        Err("连接服务端失败：请检查 server、receiver token 与 CA 证书".into())
-    }
-}
-
-#[tauri::command]
-fn receiver_disconnect(state: State<'_, AppState>) -> bool {
-    match state.receiver.lock().unwrap().take() {
-        Some(s) => {
-            s.cancel.cancel();
-            true
-        }
-        None => false,
-    }
-}
-
-#[tauri::command]
-async fn receiver_status(state: State<'_, AppState>) -> Result<ReceiverState, String> {
-    let rx = state
-        .receiver
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|s| s.rx.clone());
+    conn_id: String,
+    key_id: String,
+) -> Result<Vec<ServiceInfo>, String> {
+    let sk = session_key(&conn_id, &key_id);
+    let slot = {
+        let guard = state.sessions.lock().unwrap();
+        guard.get(&sk).map(|s| s.receiver.clone())
+    };
+    let Some(slot) = slot else {
+        return Ok(Vec::new());
+    };
+    let rx = slot.lock().await.clone();
     let Some(rx) = rx else {
-        return Ok(empty_receiver_state());
+        return Ok(Vec::new());
     };
-
-    let connected = rx.is_connected();
-    let (services, error) = match rx.services_timeout(Duration::from_secs(2)).await {
-        Ok(s) => (s, None),
-        Err(e) => (Vec::new(), Some(format!("{e:#}"))),
-    };
-    Ok(ReceiverState {
-        has_session: true,
-        connected,
-        server: rx.cfg().server.clone(),
-        error,
-        services,
-        mappings: rx.mapping_list(),
-    })
+    rx.services_timeout(Duration::from_secs(2))
+        .await
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
 async fn receiver_add_mapping(
     state: State<'_, AppState>,
+    conn_id: String,
+    key_id: String,
     service: String,
 ) -> Result<MappingInfo, String> {
-    let rx = state
-        .receiver
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|s| s.rx.clone())
-        .ok_or_else(|| "接收端未连接".to_string())?;
+    let sk = session_key(&conn_id, &key_id);
+    let slot = {
+        let guard = state.sessions.lock().unwrap();
+        guard.get(&sk).map(|s| s.receiver.clone())
+    };
+    let Some(slot) = slot else {
+        return Err("接收端未就绪".into());
+    };
+    let rx = slot.lock().await.clone();
+    let Some(rx) = rx else {
+        return Err("接收端未就绪".into());
+    };
     rx.add_mapping(service.trim(), "127.0.0.1:0")
         .await
         .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-fn receiver_remove_mapping(state: State<'_, AppState>, id: String) -> Result<bool, String> {
-    let rx = state
-        .receiver
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|s| s.rx.clone())
-        .ok_or_else(|| "接收端未连接".to_string())?;
-    Ok(rx.remove_mapping(&id))
-}
-
-// --- client (sender) commands ----------------------------------------------
-
-#[derive(Serialize)]
-struct ClientState {
-    running: bool,
-    server: Option<String>,
-    key: Option<String>,
-}
-
-#[tauri::command]
-fn client_start(
+async fn receiver_remove_mapping(
     state: State<'_, AppState>,
-    server: String,
-    key: String,
-    tls_ca: Option<String>,
-    tls_skip_verify: bool,
-) -> Result<(), String> {
-    let server = server.trim().to_string();
-    let key = key.trim().to_string();
-    if server.is_empty() {
-        return Err("server 不能为空".into());
-    }
-    if key.is_empty() {
-        return Err("key 不能为空（npk_ 开头）".into());
-    }
-
-    if let Some(old) = state.client.lock().unwrap().take() {
-        old.cancel.cancel();
-    }
-
-    let cfg = ClientConfig {
-        server: server.clone(),
-        key: key.clone(),
-        dial: dial_options(tls_ca, tls_skip_verify),
+    conn_id: String,
+    key_id: String,
+    id: String,
+) -> Result<bool, String> {
+    let sk = session_key(&conn_id, &key_id);
+    let slot = {
+        let guard = state.sessions.lock().unwrap();
+        guard.get(&sk).map(|s| s.receiver.clone())
     };
-    let cancel = CancellationToken::new();
-    let task_cancel = cancel.clone();
-    tauri::async_runtime::spawn(async move {
-        if let Err(e) = run_client(cfg, task_cancel).await {
-            eprintln!("[client] {e:#}");
-        }
-    });
-    *state.client.lock().unwrap() = Some(ClientSession {
-        cancel,
-        server,
-        key,
-    });
-    Ok(())
-}
-
-#[tauri::command]
-fn client_stop(state: State<'_, AppState>) -> bool {
-    match state.client.lock().unwrap().take() {
-        Some(s) => {
-            s.cancel.cancel();
-            true
-        }
-        None => false,
+    let Some(slot) = slot else {
+        return Err("接收端未就绪".into());
+    };
+    let rx = slot.lock().await.clone();
+    match rx {
+        Some(rx) => Ok(rx.remove_mapping(&id)),
+        None => Err("接收端未就绪".into()),
     }
 }
 
 #[tauri::command]
-fn client_status(state: State<'_, AppState>) -> ClientState {
-    let g = state.client.lock().unwrap();
-    match g.as_ref() {
-        Some(s) => ClientState {
-            running: true,
-            server: Some(s.server.clone()),
-            key: Some(s.key.clone()),
-        },
-        None => ClientState {
-            running: false,
-            server: None,
-            key: None,
-        },
-    }
+async fn receiver_mappings(
+    state: State<'_, AppState>,
+    conn_id: String,
+    key_id: String,
+) -> Result<Vec<MappingInfo>, String> {
+    let sk = session_key(&conn_id, &key_id);
+    let slot = {
+        let guard = state.sessions.lock().unwrap();
+        guard.get(&sk).map(|s| s.receiver.clone())
+    };
+    let Some(slot) = slot else {
+        return Ok(Vec::new());
+    };
+    let rx = slot.lock().await.clone();
+    Ok(rx.map(|r| r.mapping_list()).unwrap_or_default())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let cfg = load_config();
     tauri::Builder::default()
-        .manage(AppState::default())
+        .manage(AppState {
+            config: Mutex::new(cfg),
+            ..Default::default()
+        })
         .invoke_handler(tauri::generate_handler![
-            receiver_connect,
-            receiver_disconnect,
-            receiver_status,
+            get_config,
+            save_config_cmd,
+            start_key,
+            stop_key_cmd,
+            start_all,
+            stop_all,
+            key_status,
+            receiver_services,
             receiver_add_mapping,
             receiver_remove_mapping,
-            client_start,
-            client_stop,
-            client_status,
+            receiver_mappings,
         ])
         .run(tauri::generate_context!())
         .expect("error while running natproxy desktop");

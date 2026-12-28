@@ -51,6 +51,11 @@
     color: #e0f2fe; background: linear-gradient(90deg, rgba(14, 165, 233, .2), rgba(14, 165, 233, .05));
     box-shadow: inset 2px 0 0 var(--accent);
   }
+  .nav-badge {
+    margin-left: auto; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: var(--warn); color: #241a02; font-size: 10.5px; font-weight: 700;
+  }
   .sidebar-foot { padding: 12px; border-top: 1px solid rgba(35, 50, 76, .65); }
   .user-mini { display: flex; align-items: center; gap: 10px; padding: 6px 6px 12px; min-width: 0; }
   .avatar {
@@ -291,6 +296,11 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M22 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
         <span>用户管理</span>
       </a>
+      <a class="nav-item" data-route="devices" href="#/devices">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="13" rx="2"></rect><path d="M8 21h8M12 17v4"></path></svg>
+        <span>设备审批</span>
+        <span class="nav-badge hidden" id="nav-devices-badge">0</span>
+      </a>
       <a class="nav-item" data-route="keys" href="#/keys">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="3.5"></circle><path d="M10 13l8-8 3 3-8 8M15 8l2 2"></path></svg>
         <span>密钥管理</span>
@@ -431,6 +441,28 @@
                 <tr><th>用户</th><th>角色</th><th>状态</th><th>密钥（启用/总数）</th><th>最近登录</th><th>创建时间</th><th style="width:230px">操作</th></tr>
               </thead>
               <tbody id="users-body"><tr><td colspan="7" class="empty">加载中…</td></tr></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <!-- 设备审批 -->
+      <section class="page hidden" id="page-devices">
+        <div class="page-head">
+          <div><h2>设备审批</h2><p>桌面客户端用密钥上报机器信息后出现在这里；由管理员决定它作为「发送端」还是「接收端」上线。</p></div>
+          <button type="button" id="btn-refresh-devices">刷新</button>
+        </div>
+        <div class="notice">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4M12 8h.01"></path></svg>
+          <div>审批后客户端会按分配的角色自动上线；<strong>发送端</strong>把内网服务代理出去，<strong>接收端</strong>把服务映射到本地端口。修改角色会让该设备当前连接立即断开重连。设备按「密钥 + 机器码」识别。</div>
+        </div>
+        <section class="panel">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>设备</th><th>系统 / 版本</th><th>密钥</th><th class="admin-only">所属用户</th><th>状态</th><th>角色</th><th>最近上报</th><th style="width:280px">操作</th></tr>
+              </thead>
+              <tbody id="devices-body"><tr><td colspan="8" class="empty">加载中…</td></tr></tbody>
             </table>
           </div>
         </section>
@@ -701,7 +733,7 @@
 
   const state = {
     me: null, authMethod: '', isAdmin: false, route: 'dashboard',
-    overview: null, keys: [], users: [], samples: [],
+    overview: null, keys: [], users: [], devices: [], samples: [],
     conns: { clients: [], receivers: [], streams: [] }
   };
 
@@ -988,6 +1020,68 @@
     state.users = res.users || [];
   }
 
+  async function loadDevices() {
+    const res = await api('/api/devices');
+    state.devices = res.devices || [];
+    updateDevicesBadge();
+  }
+
+  function updateDevicesBadge() {
+    const badge = $('#nav-devices-badge');
+    if (!badge) return;
+    const n = (state.devices || []).filter(function (d) { return d.status === 'pending'; }).length;
+    badge.textContent = String(n);
+    badge.classList.toggle('hidden', n === 0);
+  }
+
+  const deviceStatusLabel = function (s) {
+    if (s === 'approved') return '<span class="badge on">已批准</span>';
+    if (s === 'denied') return '<span class="badge off">已拒绝</span>';
+    return '<span class="badge warn">待审批</span>';
+  };
+  const deviceRoleLabel = function (r) {
+    if (r === 'client') return '<span class="badge accent">发送端</span>';
+    if (r === 'receiver') return '<span class="badge purple">接收端</span>';
+    return '<span class="muted">—</span>';
+  };
+
+  function renderDevices() {
+    const body = $('#devices-body');
+    if (!body) return;
+    if (!state.devices.length) {
+      body.innerHTML = '<tr><td colspan="8" class="empty">还没有设备上报。在桌面客户端「设置」里填写服务端地址与密钥即可上报。</td></tr>';
+      return;
+    }
+    body.innerHTML = state.devices.map(function (d) {
+      const online = d.online ? ' <span class="badge on">● 在线</span>' : '';
+      const os = [d.os, d.arch].filter(Boolean).join(' / ');
+      const ver = d.app_version ? 'v' + esc(d.app_version) : '';
+      const sys = (os ? esc(os) : '<span class="muted">—</span>') + (ver ? '<div class="note">' + ver + '</div>' : '');
+      const mid = d.machine_id ? '<div class="note mono">' + esc(String(d.machine_id).slice(0, 16)) + '…</div>' : '';
+      const ops = [];
+      if (d.status !== 'approved' || d.role !== 'client') {
+        ops.push('<button type="button" class="mini primary" data-act="dev-approve" data-id="' + esc(d.id) + '" data-role="client">设为发送端</button>');
+      }
+      if (d.status !== 'approved' || d.role !== 'receiver') {
+        ops.push('<button type="button" class="mini" data-act="dev-approve" data-id="' + esc(d.id) + '" data-role="receiver">设为接收端</button>');
+      }
+      if (d.status !== 'denied') {
+        ops.push('<button type="button" class="mini danger" data-act="dev-deny" data-id="' + esc(d.id) + '">拒绝</button>');
+      }
+      ops.push('<button type="button" class="mini danger" data-act="dev-del" data-id="' + esc(d.id) + '">删除</button>');
+      return '<tr>' +
+        '<td><b>' + esc(d.hostname || '未命名设备') + '</b>' + online + mid + '</td>' +
+        '<td>' + sys + '</td>' +
+        '<td class="muted">' + esc(d.key_name || '—') + '</td>' +
+        '<td class="admin-only muted">' + esc(d.owner_name || '—') + '</td>' +
+        '<td>' + deviceStatusLabel(d.status) + '</td>' +
+        '<td>' + deviceRoleLabel(d.role) + '</td>' +
+        '<td class="muted">' + fmtTime(d.last_seen) + '</td>' +
+        '<td><div class="actions">' + ops.join('') + '</div></td>' +
+        '</tr>';
+    }).join('');
+  }
+
   function renderKeys() {
     const body = $('#keys-body');
     if (!state.keys.length) {
@@ -1146,12 +1240,16 @@
       if (state.isAdmin && (state.route === 'users' || $('#dlg-key').open)) {
         await loadUsers();
       }
+      if (state.route === 'devices' || $('#nav-devices-badge')) {
+        try { await loadDevices(); } catch (e) { /* ignore */ }
+      }
       setOnline(true, ov);
       renderStats();
       renderCharts();
       renderKeys();
       renderConns();
       renderUsers();
+      renderDevices();
       renderSettingsInfo();
     } catch (e) {
       if (token) {
@@ -1168,6 +1266,7 @@
   const ROUTES = {
     dashboard: { title: '首页', sub: '运行概览、流量趋势与实时连接' },
     users: { title: '用户管理', sub: '多租户账号与访问控制（仅管理员）' },
+    devices: { title: '设备审批', sub: '桌面客户端的角色分配与审批' },
     keys: { title: '密钥管理', sub: '管理客户端密钥与内网服务' },
     settings: { title: '设置', sub: '账号安全、管理员密钥与自动更新' }
   };
@@ -1193,6 +1292,11 @@
     });
     if (r === 'users' && state.isAdmin) {
       loadUsers().then(function () { renderUsers(); }).catch(function (e) {
+        if (e.message !== '登录已失效') toast(e.message, true);
+      });
+    }
+    if (r === 'devices') {
+      loadDevices().then(function () { renderDevices(); }).catch(function (e) {
         if (e.message !== '登录已失效') toast(e.message, true);
       });
     }
@@ -1444,6 +1548,38 @@
         await api('/api/users/' + encodeURIComponent(id), { method: 'DELETE' });
         await loadUsers(); await refresh();
         toast('用户已删除');
+      }
+    } catch (e) { toast(e.message, true); }
+  });
+
+  // --- devices -------------------------------------------------------------
+  $('#btn-refresh-devices').addEventListener('click', function () {
+    loadDevices().then(renderDevices).catch(function (e) { toast(e.message, true); });
+  });
+  $('#devices-body').addEventListener('click', async function (ev) {
+    const el = ev.target.closest('[data-act]');
+    if (!el || el.disabled) return;
+    const id = el.getAttribute('data-id');
+    const act = el.getAttribute('data-act');
+    const d = state.devices.find(function (x) { return x.id === id; });
+    if (!d) return;
+    try {
+      if (act === 'dev-approve') {
+        const role = el.getAttribute('data-role');
+        const label = role === 'client' ? '发送端' : '接收端';
+        await api('/api/devices/' + encodeURIComponent(id) + '/approve', { method: 'POST', body: { role: role } });
+        await loadDevices(); renderDevices();
+        toast('已批准为' + label + '，设备将自动上线');
+      } else if (act === 'dev-deny') {
+        if (!confirm('拒绝设备「' + (d.hostname || d.machine_id) + '」？该设备将无法上线。')) return;
+        await api('/api/devices/' + encodeURIComponent(id) + '/deny', { method: 'POST', body: {} });
+        await loadDevices(); renderDevices();
+        toast('已拒绝');
+      } else if (act === 'dev-del') {
+        if (!confirm('删除设备记录？设备下次上报会重新出现在待审批列表。')) return;
+        await api('/api/devices/' + encodeURIComponent(id), { method: 'DELETE' });
+        await loadDevices(); renderDevices();
+        toast('已删除');
       }
     } catch (e) { toast(e.message, true); }
   });

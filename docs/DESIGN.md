@@ -49,6 +49,10 @@
 | type | 方向 | 关键字段 | 含义 |
 | --- | --- | --- | --- |
 | `auth` | C/R → S | role=client/receiver/data, token, stream, ticket, side | 第一条消息，认证 / 认领 stream |
+| `auth` | D → S | role=device, token, machine_id, hostname, os, arch, app_version | 桌面客户端上报机器信息，等待角色分配 |
+| `device_pending` | S → D | device_id | 设备尚未审批，客户端稍后重发同一 auth |
+| `device_approved` | S → D | device_id, assigned=client/receiver | 管理员已分配角色，客户端按角色重连 |
+| `device_denied` | S → D | device_id, error | 管理员拒绝该设备 |
 | `auth_ok` | S → C/R | service, protocol, target, server_version, key_id | 认证成功（client 还会拿到服务信息） |
 | `auth_err` | S → C/R | error | 认证失败，随后断开 |
 | `ping` / `pong` | S ↔ C/R | ts | 保活（默认 20s 一次） |
@@ -153,6 +157,9 @@ data-dir 生成自签证书 `tls-selfsigned.crt` / `tls-selfsigned.key`（`--ins
 - **后台用户 / 会话**：角色 `admin`（可管理所有用户和全部 key）与 `user`（只读写自己的 key / 连接 / 概览）；
   会话 token 12 小时有效，停用 / 删除用户或重置密码会立即注销会话。用户停用后其 key 认证也会失败，
   已有客户端立即被踢下线。
+- **设备审批**：桌面客户端用 key 上报 `machine_id` 等机器信息后进入 `pending`；管理员在后台把它分配为
+  `client`（发送端）或 `receiver`（接收端）后才允许以对应角色上线。带 `machine_id` 的 client / receiver
+  认证会校验分配角色，角色不符或未审批 / 被拒绝都会被拒。设备记录随密钥删除一并清理。
 - **receiver token (`npr_…`)**：只用于 receiver 认证（list / open），不能调用管理 API。
   泄漏后删掉 `<data-dir>/receiver-token` 并重启即可换新。
 - **client key (`npk_…`)**：授权它名下的一组服务（各服务各自有 服务名 / 协议 / host:port）；`FindByToken` 只认 enabled 的 key。
@@ -176,6 +183,8 @@ data-dir 生成自签证书 `tls-selfsigned.crt` / `tls-selfsigned.key`（`--ins
 | `internal/server/server.go` | 控制口 accept、client/receiver 读循环、`handleOpen`、data 认领、`relayStream`、超时回收 |
 | `internal/server/store.go` | `Key` 与 `Store`（keys.json 持久化） |
 | `internal/server/admin.go` | 管理 API（密钥 / 多租户 / 概览 / 连接）与 `/`、`/login` 页面 handler |
+| `internal/server/devices.go` | 设备模型、devices.json 存储、设备上报 / 审批控制协议 |
+| `internal/server/admin_devices.go` | 设备审批管理 API |
 | `internal/server/users.go` | 用户模型、users.json 存储、PBKDF2 密码哈希与校验 |
 | `internal/server/auth.go` | 登录 / 会话 / 当前用户 / 改密 / 管理员密钥重置 |
 | `internal/server/admin_users.go` | 管理员用户管理 API |

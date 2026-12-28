@@ -50,6 +50,7 @@ type Server struct {
 	cfg           Config
 	store         *Store
 	users         *UserStore
+	devices       *DeviceStore
 	adminToken    string
 	receiverToken string
 	log           *log.Logger
@@ -70,6 +71,7 @@ type Server struct {
 type clientConn struct {
 	keyID       string
 	name        string
+	deviceID    string
 	conn        *wire.Conn
 	remote      string
 	connectedAt time.Time
@@ -88,6 +90,7 @@ func (c *clientConn) close() {
 
 type receiverConn struct {
 	id          string
+	deviceID    string
 	conn        *wire.Conn
 	remote      string
 	connectedAt time.Time
@@ -163,6 +166,10 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	devices, err := NewDeviceStore(cfg.DataDir)
+	if err != nil {
+		return nil, err
+	}
 	// Legacy keys (before multi-tenant) belong to the built-in admin.
 	if _, err := st.AssignOwnerlessKeys(adminUserID); err != nil {
 		return nil, err
@@ -192,6 +199,7 @@ func New(cfg Config) (*Server, error) {
 		cfg:           cfg,
 		store:         st,
 		users:         users,
+		devices:       devices,
 		adminToken:    token,
 		receiverToken: receiverToken,
 		log:           log.New(os.Stderr, "[server] ", log.LstdFlags),
@@ -357,6 +365,8 @@ func (s *Server) handleConn(nc net.Conn) {
 		s.handleReceiverAuth(c, m)
 	case "data":
 		s.handleDataAuth(c, m)
+	case "device":
+		s.handleDeviceAuth(c, m)
 	default:
 		_ = c.WriteMessage(&wire.Message{Type: "auth_err", Error: "unknown role"})
 		_ = nc.Close()
@@ -372,10 +382,30 @@ func (s *Server) handleClientAuth(c *wire.Conn, m *wire.Message) {
 		_ = c.Close()
 		return
 	}
+	// When the device reports its machine id, the administrator's assignment is
+	// authoritative: a device approved as receiver may not connect as client.
+	if m.MachineID != "" {
+		role, status := s.deviceRoleFor(key.ID, m.MachineID)
+		switch {
+		case status == deviceDenied:
+			_ = c.WriteMessage(&wire.Message{Type: "auth_err", Error: "该设备已被管理员拒绝"})
+			_ = c.Close()
+			return
+		case status != deviceApproved:
+			_ = c.WriteMessage(&wire.Message{Type: "device_pending", Error: "设备尚未审批"})
+			_ = c.Close()
+			return
+		case role != deviceRoleClient:
+			_ = c.WriteMessage(&wire.Message{Type: "auth_err", Error: "该设备被分配为接收端，不能作为发送端上线"})
+			_ = c.Close()
+			return
+		}
+	}
 
 	cc := &clientConn{
 		keyID:       key.ID,
 		name:        key.Name,
+		deviceID:    m.DeviceID,
 		conn:        c,
 		remote:      c.C.RemoteAddr().String(),
 		connectedAt: time.Now(),
@@ -441,12 +471,33 @@ func (s *Server) clientReadLoop(cc *clientConn) {
 
 func (s *Server) handleReceiverAuth(c *wire.Conn, m *wire.Message) {
 	if subtle.ConstantTimeCompare([]byte(m.Token), []byte(s.receiverToken)) != 1 {
-		_ = c.WriteMessage(&wire.Message{Type: "auth_err", Error: "invalid receiver token"})
-		_ = c.Close()
-		return
+		// Not the global receiver token: accept a key token whose device has
+		// been approved as a receiver by an administrator.
+		key := s.store.FindByToken(m.Token)
+		if key == nil || !s.ownerActive(key.OwnerID) {
+			_ = c.WriteMessage(&wire.Message{Type: "auth_err", Error: "invalid receiver token"})
+			_ = c.Close()
+			return
+		}
+		role, status := s.deviceRoleFor(key.ID, m.MachineID)
+		switch {
+		case status == deviceDenied:
+			_ = c.WriteMessage(&wire.Message{Type: "auth_err", Error: "该设备已被管理员拒绝"})
+			_ = c.Close()
+			return
+		case status != deviceApproved:
+			_ = c.WriteMessage(&wire.Message{Type: "device_pending", Error: "设备尚未审批"})
+			_ = c.Close()
+			return
+		case role != deviceRoleReceiver:
+			_ = c.WriteMessage(&wire.Message{Type: "auth_err", Error: "该设备被分配为发送端，不能作为接收端上线"})
+			_ = c.Close()
+			return
+		}
 	}
 	rc := &receiverConn{
 		id:          wire.RandomID("rcv_"),
+		deviceID:    m.DeviceID,
 		conn:        c,
 		remote:      c.C.RemoteAddr().String(),
 		connectedAt: time.Now(),

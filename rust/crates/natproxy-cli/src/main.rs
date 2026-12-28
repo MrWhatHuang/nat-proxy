@@ -110,6 +110,8 @@ async fn run() -> anyhow::Result<()> {
                 server: a.common.server.clone(),
                 key: a.key,
                 dial: a.common.dial_options(),
+                machine_id: String::new(),
+                status: None,
             };
             let cancel = CancellationToken::new();
             spawn_signal_cancel(cancel.clone());
@@ -124,6 +126,7 @@ async fn run() -> anyhow::Result<()> {
                     ui_listen: None,
                     dial,
                     initial_maps: Vec::new(),
+                    machine_id: String::new(),
                 });
                 let cancel = CancellationToken::new();
                 let h = rx.spawn_control_loop(cancel.clone());
@@ -151,6 +154,7 @@ async fn run() -> anyhow::Result<()> {
                 ui_listen,
                 dial,
                 initial_maps: a.maps,
+                machine_id: String::new(),
             });
             if let Some(addr) = rx.cfg().ui_listen.clone() {
                 eprintln!("接收端控制台: http://{addr}");

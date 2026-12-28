@@ -39,6 +39,8 @@ pub struct ReceiverConfig {
     pub dial: DialOptions,
     /// "service=localAddr", applied once connected (like --map)
     pub initial_maps: Vec<String>,
+    /// machine id reported for role enforcement (empty = legacy token auth)
+    pub machine_id: String,
 }
 
 impl Default for ReceiverConfig {
@@ -49,6 +51,7 @@ impl Default for ReceiverConfig {
             ui_listen: Some("127.0.0.1:8686".into()),
             dial: DialOptions::default(),
             initial_maps: Vec::new(),
+            machine_id: String::new(),
         }
     }
 }
@@ -257,6 +260,11 @@ impl Receiver {
             role: Some("receiver".into()),
             token: Some(self.inner.cfg.token.clone()),
             client_version: Some(VERSION.into()),
+            machine_id: if self.inner.cfg.machine_id.is_empty() {
+                None
+            } else {
+                Some(self.inner.cfg.machine_id.clone())
+            },
             ..Default::default()
         })
         .await
@@ -270,6 +278,7 @@ impl Receiver {
         match resp.kind.as_str() {
             "auth_ok" => {}
             "auth_err" => return Err(anyhow!("认证失败: {}", resp.error.unwrap_or_default())),
+            "device_pending" => return Err(anyhow!("设备尚未审批，等待管理员分配角色")),
             other => return Err(anyhow!("未知响应: {other}")),
         }
 

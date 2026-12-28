@@ -45,6 +45,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("PATCH /api/users/{id}", s.auth(s.handlePatchUser))
 	mux.HandleFunc("DELETE /api/users/{id}", s.auth(s.handleDeleteUser))
 	mux.HandleFunc("POST /api/users/{id}/password", s.auth(s.handleResetUserPassword))
+	mux.HandleFunc("GET /api/devices", s.auth(s.handleListDevices))
+	mux.HandleFunc("POST /api/devices/{id}/approve", s.auth(s.handleApproveDevice))
+	mux.HandleFunc("POST /api/devices/{id}/deny", s.auth(s.handleDenyDevice))
+	mux.HandleFunc("DELETE /api/devices/{id}", s.auth(s.handleDeleteDevice))
 	// WebSocket upgrade tunnel: lets clients/receivers use an HTTPS reverse
 	// proxy in front of the admin listener when the raw control port is blocked.
 	mux.HandleFunc("GET /tunnel", s.handleTunnelUpgrade)
@@ -471,6 +475,7 @@ func (s *Server) handleDeleteKey(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "密钥不存在")
 		return
 	}
+	s.devices.DeleteByKey(keyID)
 	s.kickKey(keyID)
 	w.WriteHeader(http.StatusNoContent)
 }

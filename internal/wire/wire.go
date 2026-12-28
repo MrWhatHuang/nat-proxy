@@ -32,10 +32,20 @@ const MaxMessageSize = 1 << 20 // 1 MiB
 type Message struct {
 	Type string `json:"type"`
 
-	// auth: client | receiver | data
+	// auth: client | receiver | data | device
 	Role          string `json:"role,omitempty"`
 	Token         string `json:"token,omitempty"`
 	ClientVersion string `json:"client_version,omitempty"`
+
+	// device registration (auth role=device) and device approval replies
+	DeviceID   string `json:"device_id,omitempty"`
+	MachineID  string `json:"machine_id,omitempty"`
+	Hostname   string `json:"hostname,omitempty"`
+	OS         string `json:"os,omitempty"`
+	Arch       string `json:"arch,omitempty"`
+	AppVersion string `json:"app_version,omitempty"`
+	Assigned   string `json:"assigned,omitempty"` // client | receiver
+	DeviceName string `json:"device_name,omitempty"`
 
 	// auth_ok
 	Service       string `json:"service,omitempty"`

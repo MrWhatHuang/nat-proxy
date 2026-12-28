@@ -4,18 +4,18 @@
 //! Connects out to the server with a key; whenever the server says "dial this
 //! target", opens a TCP connection to the intranet service and relays bytes.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use tokio::io::WriteHalf;
 use tokio::net::TcpStream;
-use tokio::sync::Mutex;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use crate::transport::{dial_server, BoxStream, DialOptions};
-use crate::wire::{self, Message, WireConn, VERSION};
+use crate::wire::{self, Message, ServiceInfo, WireConn, VERSION};
 
 #[derive(Clone, Debug)]
 pub struct ClientConfig {
@@ -24,9 +24,63 @@ pub struct ClientConfig {
     /// the npk_... key created in the admin UI
     pub key: String,
     pub dial: DialOptions,
+    /// machine id reported to the server so the administrator's role
+    /// assignment can be enforced (empty = legacy, role decided by caller)
+    pub machine_id: String,
+    /// optional shared status tracker (desktop UI)
+    pub status: Option<Arc<SenderStatus>>,
 }
 
-type Writer = Arc<Mutex<WriteHalf<BoxStream>>>;
+type Writer = Arc<tokio::sync::Mutex<WriteHalf<BoxStream>>>;
+
+/// Live status of a sender (client) session, for the desktop UI.
+#[derive(Debug, Default)]
+pub struct SenderStatus {
+    connected: AtomicBool,
+    services: Mutex<Vec<ServiceInfo>>,
+    streams_total: AtomicU64,
+    streams_active: AtomicU64,
+    last_error: Mutex<Option<String>>,
+}
+
+/// Snapshot of a sender session for the UI.
+#[derive(Debug, Clone, Default)]
+pub struct SenderSnapshot {
+    pub connected: bool,
+    pub services: Vec<ServiceInfo>,
+    pub streams_total: u64,
+    pub streams_active: u64,
+    pub last_error: Option<String>,
+}
+
+impl SenderStatus {
+    pub fn snapshot(&self) -> SenderSnapshot {
+        SenderSnapshot {
+            connected: self.connected.load(Ordering::SeqCst),
+            services: self.services.lock().unwrap().clone(),
+            streams_total: self.streams_total.load(Ordering::SeqCst),
+            streams_active: self.streams_active.load(Ordering::SeqCst),
+            last_error: self.last_error.lock().unwrap().clone(),
+        }
+    }
+
+    fn set_connected(&self, v: bool) {
+        self.connected.store(v, Ordering::SeqCst);
+    }
+    fn set_services(&self, svcs: Vec<ServiceInfo>) {
+        *self.services.lock().unwrap() = svcs;
+    }
+    fn set_error(&self, e: Option<String>) {
+        *self.last_error.lock().unwrap() = e;
+    }
+    fn stream_started(&self) {
+        self.streams_total.fetch_add(1, Ordering::SeqCst);
+        self.streams_active.fetch_add(1, Ordering::SeqCst);
+    }
+    fn stream_finished(&self) {
+        self.streams_active.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// Run forever (reconnecting with exponential backoff) until `cancel` fires.
 pub async fn run_client(cfg: ClientConfig, cancel: CancellationToken) -> Result<()> {
@@ -40,8 +94,14 @@ pub async fn run_client(cfg: ClientConfig, cancel: CancellationToken) -> Result<
         if cancel.is_cancelled() {
             break;
         }
+        if let Some(st) = &cfg.status {
+            st.set_connected(false);
+        }
         if let Err(e) = &res {
             eprintln!("[client] 连接断开: {e:#}（{backoff:?} 后重连）");
+            if let Some(st) = &cfg.status {
+                st.set_error(Some(format!("{e:#}")));
+            }
         }
         if started.elapsed() > Duration::from_secs(30) {
             backoff = Duration::from_secs(1);
@@ -73,6 +133,11 @@ async fn session_loop(cfg: &ClientConfig, cancel: &CancellationToken) -> Result<
         role: Some("client".into()),
         token: Some(cfg.key.clone()),
         client_version: Some(VERSION.into()),
+        machine_id: if cfg.machine_id.is_empty() {
+            None
+        } else {
+            Some(cfg.machine_id.clone())
+        },
         ..Default::default()
     })
     .await
@@ -84,10 +149,16 @@ async fn session_loop(cfg: &ClientConfig, cancel: &CancellationToken) -> Result<
     match resp.kind.as_str() {
         "auth_ok" => {}
         "auth_err" => bail!("认证失败: {}", resp.error.unwrap_or_default()),
+        "device_pending" => bail!("设备尚未审批，等待管理员分配角色"),
         other => bail!("未知响应: {other}"),
     }
 
     let svcs = resp.services.unwrap_or_default();
+    if let Some(st) = &cfg.status {
+        st.set_connected(true);
+        st.set_services(svcs.clone());
+        st.set_error(None);
+    }
     eprintln!(
         "[client] 已连接 {}：密钥 {}，共 {} 个服务",
         cfg.server,
@@ -118,12 +189,19 @@ async fn session_loop(cfg: &ClientConfig, cancel: &CancellationToken) -> Result<
                 .context("发送 pong")?;
             }
             "dial" => {
-                tokio::spawn(handle_dial(
-                    cfg.clone(),
-                    wc.writer(),
-                    m,
-                    cancel.child_token(),
-                ));
+                if let Some(st) = &cfg.status {
+                    st.stream_started();
+                }
+                let status = cfg.status.clone();
+                let cfg2 = cfg.clone();
+                let writer = wc.writer();
+                let child = cancel.child_token();
+                tokio::spawn(async move {
+                    handle_dial(cfg2, writer, m, child).await;
+                    if let Some(st) = status {
+                        st.stream_finished();
+                    }
+                });
             }
             _ => {}
         }

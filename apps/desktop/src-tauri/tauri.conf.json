@@ -11,11 +11,14 @@
     "windows": [
       {
         "label": "main",
-        "title": "natproxy — 接收端 / 发送端",
+        "title": "natproxy",
         "width": 1160,
         "height": 820,
         "minWidth": 900,
-        "minHeight": 600
+        "minHeight": 600,
+        "decorations": false,
+        "transparent": false,
+        "backgroundColor": "#0b1220"
       }
     ],
     "security": {

@@ -4,6 +4,7 @@
 //! JSON protocol defined in `wire`.
 
 pub mod client;
+pub mod device;
 pub mod receiver;
 pub mod transport;
 pub mod wire;

@@ -353,6 +353,10 @@ sudo systemctl daemon-reload && sudo systemctl enable --now natproxy-client
 | PATCH | `/api/users/{id}` | 管理员：修改 enabled / note |
 | DELETE | `/api/users/{id}` | 管理员：删除用户及其名下全部密钥与服务 |
 | POST | `/api/users/{id}/password` | 管理员：重置用户密码并注销其会话 |
+| GET | `/api/devices` | 设备列表（管理员看全部；普通用户看自己密钥下的设备，含状态 / 角色 / 在线） |
+| POST | `/api/devices/{id}/approve` | 审批设备并分配角色 `{role: client|receiver}`（client=发送端，receiver=接收端） |
+| POST | `/api/devices/{id}/deny` | 拒绝设备 |
+| DELETE | `/api/devices/{id}` | 删除设备记录 |
 | GET | `/api/overview` | 概览 / 计数 / 流量 |
 | GET | `/api/keys` | 密钥列表（管理员看全部；普通用户看自己的，含 online 状态、owner_name、services 数组） |
 | POST | `/api/keys` | 新建 `{name, note, owner_id?, services?: [{name, protocol, target_host, target_port, note}]}`；`owner_id` 仅管理员可指定 |
@@ -513,15 +517,20 @@ target/release/natproxy-rs receiver --server 127.0.0.1:7000 --token npr_xxx --tl
 
 ### Tauri 桌面客户端（apps/desktop）
 
-`apps/desktop/` 是基于 `natproxy-core` 的 Tauri v2 桌面壳：一个窗口里有「接收端」和「发送端」两个页面，
+`apps/desktop/` 是基于 `natproxy-core` 的 Tauri v2 桌面壳，标准后台布局（自绘标题栏 + 左侧菜单「接收端 / 发送端 / 设置」），
 可直接连接直连地址或 `https://域名/tunnel`，也支持填 CA 证书路径：
 
-- **接收端**：填 server + receiver token，查看服务端上的服务（在线 / 离线、协议、内网目标、备注），
-  一键「映射到本地」，查看活跃 / 累计连接数并停止映射；
-- **发送端**：填 server + client key 后启动 / 停止，后台自动重连，由服务端配置决定代理哪些内网服务。
+- **设备注册与角色审批**：客户端在「设置」里填服务端地址和密钥后，会把系统类型、版本、机器码等上报给服务端，
+  出现在后台「设备审批」页；由管理员决定它作为**发送端**还是**接收端**上线。客户端按分配的角色自动上线，
+  角色变更会让该设备立即断开重连。
+- **多服务端 / 多密钥**：一个服务端可配置多个密钥，也可配置多个服务端；配置持久化到本机应用配置目录
+  （`config.json`，含密钥，仅本机）。首次使用或没有配置时强制进入「设置」页。
+- **接收端**：按发送端分卡片展示其服务（在线 / 离线、协议、内网目标），一键「映射到本地」，
+  查看活跃 / 累计连接数并停止映射。
+- **发送端**：按密钥分卡片展示正在代理的本地服务状态（服务数、活跃 / 累计流）。
 
 界面是 `apps/desktop/web/index.html`（`window.__TAURI__.core.invoke` 调 Rust command），
-后端在 `apps/desktop/src-tauri/src/lib.rs`，直接复用 `natproxy_core::receiver` / `client`。
+后端在 `apps/desktop/src-tauri/src/lib.rs`，直接复用 `natproxy_core::receiver` / `client` / `device`。
 
 ```bash
 cd apps/desktop
