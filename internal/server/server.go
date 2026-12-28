@@ -63,7 +63,6 @@ type Server struct {
 	clients   map[string]*clientConn   // keyID -> client
 	receivers map[string]*receiverConn // receiver id -> receiver
 	streams   map[string]*stream
-	kicked    map[string]bool // keyIDs currently force-offline by an admin
 
 	upBytes   atomic.Uint64
 	downBytes atomic.Uint64
@@ -211,7 +210,6 @@ func New(cfg Config) (*Server, error) {
 		clients:       make(map[string]*clientConn),
 		receivers:     make(map[string]*receiverConn),
 		streams:       make(map[string]*stream),
-		kicked:        make(map[string]bool),
 	}, nil
 }
 
@@ -388,6 +386,7 @@ func (s *Server) handleClientAuth(c *wire.Conn, m *wire.Message) {
 	}
 	// When the device reports its machine id, the administrator's assignment is
 	// authoritative: a device approved as receiver may not connect as client.
+	deviceID := m.DeviceID
 	if m.MachineID != "" {
 		role, status := s.deviceRoleFor(key.ID, m.MachineID)
 		switch {
@@ -404,21 +403,15 @@ func (s *Server) handleClientAuth(c *wire.Conn, m *wire.Message) {
 			_ = c.Close()
 			return
 		}
-	}
-	// A key that an administrator forced offline must not silently reconnect.
-	s.mu.Lock()
-	kicked := s.kicked[key.ID]
-	s.mu.Unlock()
-	if kicked {
-		_ = c.WriteMessage(&wire.Message{Type: "auth_err", Error: "kicked: 已被管理员下线，请勿自动重连"})
-		_ = c.Close()
-		return
+		if d := s.deviceFor(key.ID, m.MachineID); d != nil {
+			deviceID = d.ID
+		}
 	}
 
 	cc := &clientConn{
 		keyID:       key.ID,
 		name:        key.Name,
-		deviceID:    m.DeviceID,
+		deviceID:    deviceID,
 		clientVer:   m.ClientVersion,
 		conn:        c,
 		remote:      c.C.RemoteAddr().String(),
@@ -484,6 +477,7 @@ func (s *Server) clientReadLoop(cc *clientConn) {
 // --- receivers -------------------------------------------------------------
 
 func (s *Server) handleReceiverAuth(c *wire.Conn, m *wire.Message) {
+	deviceID := m.DeviceID
 	if subtle.ConstantTimeCompare([]byte(m.Token), []byte(s.receiverToken)) != 1 {
 		// Not the global receiver token: accept a key token whose device has
 		// been approved as a receiver by an administrator.
@@ -508,10 +502,13 @@ func (s *Server) handleReceiverAuth(c *wire.Conn, m *wire.Message) {
 			_ = c.Close()
 			return
 		}
+		if d := s.deviceFor(key.ID, m.MachineID); d != nil {
+			deviceID = d.ID
+		}
 	}
 	rc := &receiverConn{
 		id:          wire.RandomID("rcv_"),
-		deviceID:    m.DeviceID,
+		deviceID:    deviceID,
 		clientVer:   m.ClientVersion,
 		conn:        c,
 		remote:      c.C.RemoteAddr().String(),

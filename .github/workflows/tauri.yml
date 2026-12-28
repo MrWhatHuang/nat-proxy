@@ -18,10 +18,12 @@ jobs:
         include:
           - platform: macos-15
             args: --target aarch64-apple-darwin
-          - platform: ubuntu-22.04
-            args: ""
-          - platform: windows-latest
-            args: ""
+          # 先注释掉：Ubuntu（deb / rpm / AppImage）构建
+          # - platform: ubuntu-22.04
+          #   args: ""
+          # 先注释掉：Windows 安装包（msi / NSIS setup exe）构建
+          # - platform: windows-latest
+          #   args: ""
           - platform: windows-latest
             args: --no-bundle
             upload_plain_binary: true
@@ -44,11 +46,12 @@ jobs:
         with:
           workspaces: apps/desktop/src-tauri -> target
 
-      - name: Install dependencies (ubuntu only)
-        if: matrix.platform == 'ubuntu-22.04'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
+      # 先注释掉：仅 Ubuntu 需要安装系统依赖
+      # - name: Install dependencies (ubuntu only)
+      #   if: matrix.platform == 'ubuntu-22.04'
+      #   run: |
+      #     sudo apt-get update
+      #     sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
 
       - name: Install Tauri CLI
         working-directory: apps/desktop

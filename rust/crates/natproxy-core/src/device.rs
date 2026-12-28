@@ -91,6 +91,12 @@ pub fn local_machine_id() -> String {
         }
     }
     let mut parts: Vec<String> = Vec::new();
+    // Prefer a real hardware / OS identifier. Without one every macOS machine
+    // (no /etc/machine-id, HOSTNAME is not exported to GUI apps) would hash
+    // the same "unknown" fallback and share one device record.
+    if let Some(id) = platform_machine_id() {
+        parts.push(id);
+    }
     if let Ok(h) = std::env::var("HOSTNAME") {
         parts.push(h);
     }
@@ -113,16 +119,95 @@ pub fn local_machine_id() -> String {
     format!("m_{hash:016x}")
 }
 
+/// Platform-specific stable machine identifier.
+fn platform_machine_id() -> Option<String> {
+    // Linux: systemd / dbus machine id.
+    for path in ["/etc/machine-id", "/var/lib/dbus/machine-id"] {
+        if let Ok(s) = std::fs::read_to_string(path) {
+            let s = s.trim();
+            if !s.is_empty() {
+                return Some(s.to_string());
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        // macOS has no /etc/machine-id; IOPlatformUUID is stable per machine.
+        if let Ok(out) = std::process::Command::new("/usr/sbin/ioreg")
+            .args(["-rd1", "-c", "IOPlatformExpertDevice"])
+            .output()
+        {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                for line in text.lines() {
+                    if line.contains("IOPlatformUUID") {
+                        if let Some(v) = line.split('"').nth(3) {
+                            let v = v.trim();
+                            if !v.is_empty() {
+                                return Some(v.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        // Windows: the registry MachineGuid is stable per installation.
+        if let Ok(out) = std::process::Command::new("reg")
+            .args([
+                "query",
+                r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Cryptography",
+                "/v",
+                "MachineGuid",
+            ])
+            .output()
+        {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                for line in text.lines() {
+                    if line.contains("MachineGuid") {
+                        if let Some(v) = line.split_whitespace().last() {
+                            if !v.is_empty() {
+                                return Some(v.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
 fn local_hostname() -> String {
-    std::env::var("HOSTNAME")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            std::fs::read_to_string("/etc/hostname")
-                .ok()
-                .map(|s| s.trim().to_string())
-        })
-        .unwrap_or_else(|| "unknown".to_string())
+    if let Ok(h) = std::env::var("HOSTNAME") {
+        if !h.trim().is_empty() {
+            return h.trim().to_string();
+        }
+    }
+    if let Ok(h) = std::fs::read_to_string("/etc/hostname") {
+        if !h.trim().is_empty() {
+            return h.trim().to_string();
+        }
+    }
+    // GUI apps on macOS do not inherit HOSTNAME from a shell; ask the OS.
+    for (cmd, args) in [
+        ("hostname", &[][..]),
+        ("scutil", &["--get", "ComputerName"][..]),
+    ] {
+        if let Ok(out) = std::process::Command::new(cmd).args(args).output() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if out.status.success() && !s.is_empty() {
+                return s;
+            }
+        }
+    }
+    "unknown".to_string()
 }
 
 /// One registration attempt against `server` using `key`.
@@ -219,5 +304,21 @@ pub async fn wait_for_approval(
             _ = cancel.cancelled() => bail!("已取消"),
         }
         backoff = (backoff * 2).min(Duration::from_secs(30));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_machine_id_uses_platform_identifier() {
+        assert!(
+            platform_machine_id().is_some(),
+            "platform machine identifier unavailable"
+        );
+        // All machines falling back to the old "unknown" hash collided on one
+        // device record; make sure that fallback is no longer used here.
+        assert_ne!(local_machine_id(), "m_498865c7bd1f3959");
     }
 }

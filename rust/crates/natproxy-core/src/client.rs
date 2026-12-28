@@ -37,7 +37,6 @@ type Writer = Arc<tokio::sync::Mutex<WriteHalf<BoxStream>>>;
 #[derive(Debug, Default)]
 pub struct SenderStatus {
     connected: AtomicBool,
-    kicked: AtomicBool,
     services: Mutex<Vec<ServiceInfo>>,
     streams_total: AtomicU64,
     streams_active: AtomicU64,
@@ -48,7 +47,6 @@ pub struct SenderStatus {
 #[derive(Debug, Clone, Default)]
 pub struct SenderSnapshot {
     pub connected: bool,
-    pub kicked: bool,
     pub services: Vec<ServiceInfo>,
     pub streams_total: u64,
     pub streams_active: u64,
@@ -59,7 +57,6 @@ impl SenderStatus {
     pub fn snapshot(&self) -> SenderSnapshot {
         SenderSnapshot {
             connected: self.connected.load(Ordering::SeqCst),
-            kicked: self.kicked.load(Ordering::SeqCst),
             services: self.services.lock().unwrap().clone(),
             streams_total: self.streams_total.load(Ordering::SeqCst),
             streams_active: self.streams_active.load(Ordering::SeqCst),
@@ -69,9 +66,6 @@ impl SenderStatus {
 
     fn set_connected(&self, v: bool) {
         self.connected.store(v, Ordering::SeqCst);
-    }
-    fn set_kicked(&self) {
-        self.kicked.store(true, Ordering::SeqCst);
     }
     fn set_services(&self, svcs: Vec<ServiceInfo>) {
         *self.services.lock().unwrap() = svcs;
@@ -102,16 +96,6 @@ pub async fn run_client(cfg: ClientConfig, cancel: CancellationToken) -> Result<
         }
         if let Some(st) = &cfg.status {
             st.set_connected(false);
-        }
-        // A kicked connection is permanent: stop instead of reconnecting.
-        if let Err(e) = &res {
-            if wire::is_kicked(&format!("{e:#}")) {
-                if let Some(st) = &cfg.status {
-                    st.set_kicked();
-                    st.set_error(Some("已被管理员下线，已停止自动重连".into()));
-                }
-                break;
-            }
         }
         if let Err(e) = &res {
             eprintln!("[client] 连接断开: {e:#}（{backoff:?} 后重连）");

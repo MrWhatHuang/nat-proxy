@@ -235,13 +235,6 @@ impl Receiver {
             if cancel.is_cancelled() {
                 return;
             }
-            // A kicked connection is permanent: stop instead of reconnecting.
-            if let Err(e) = &res {
-                if wire::is_kicked(&format!("{e:#}")) {
-                    eprintln!("[receiver] 已被管理员下线，停止自动重连");
-                    return;
-                }
-            }
             if let Err(e) = res {
                 eprintln!("[receiver] 与服务端的连接断开: {e:#}（{backoff:?} 后重连）");
             }

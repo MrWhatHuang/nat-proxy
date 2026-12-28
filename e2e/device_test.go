@@ -245,3 +245,116 @@ func TestDeviceDeletedWithKey(t *testing.T) {
 		t.Fatalf("devices should be removed with the key, got %d", n)
 	}
 }
+
+func TestDeviceKickIsOneShot(t *testing.T) {
+	e := newEnv(t)
+	key := e.createKey("kick-key")
+	e.registerDevice(key.Token, "machine-kick", "kickbox")
+	devs := e.listDevices()
+	if len(devs) != 1 {
+		t.Fatalf("want 1 device, got %d", len(devs))
+	}
+	if status, b := e.api("POST", "/api/devices/"+devs[0].ID+"/approve", e.adminToken, map[string]any{"role": "client"}); status != http.StatusOK {
+		t.Fatalf("approve: %d %s", status, b)
+	}
+
+	// Open a live client session for the approved device.
+	nc, err := wire.Dial(e.control, wire.DialOptions{Timeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	conn := wire.NewConn(nc)
+	if err := conn.WriteMessage(&wire.Message{Type: "auth", Role: "client", Token: key.Token, MachineID: "machine-kick"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = nc.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if m, err := conn.ReadMessage(); err != nil || m.Type != "auth_ok" {
+		t.Fatalf("client connect: %v %+v", err, m)
+	}
+
+	// Admin "下线": the live connection must be disconnected.
+	if status, b := e.api("POST", "/api/devices/kick", e.adminToken, map[string]any{"role": "client", "id": key.ID}); status != http.StatusOK {
+		t.Fatalf("kick: %d %s", status, b)
+	}
+	waitFor(t, 3*time.Second, "device offline after kick", func() bool { return !e.listDevices()[0].Online })
+
+	// The kick must be one-shot: the client is allowed to reconnect afterwards.
+	if got := e.connectRole("client", key.Token, "machine-kick"); got != "auth_ok" {
+		t.Fatalf("reconnect after kick: got %q want auth_ok", got)
+	}
+}
+
+func TestSameKeyDevicesApprovedIndependently(t *testing.T) {
+	e := newEnv(t)
+	key := e.createKey("shared-key")
+	for _, m := range []string{"m1", "m2", "m3"} {
+		e.registerDevice(key.Token, m, m)
+	}
+	devs := e.listDevices()
+	if len(devs) != 3 {
+		t.Fatalf("want 3 device records, got %d", len(devs))
+	}
+	byMachine := map[string]deviceInfo{}
+	for _, d := range devs {
+		byMachine[d.MachineID] = d
+	}
+	if byMachine["m1"].Status != "pending" || byMachine["m2"].Status != "pending" || byMachine["m3"].Status != "pending" {
+		t.Fatalf("new machines should all be pending: %+v", devs)
+	}
+
+	// Approve m1 as sender only: m2 must still be pending, not inherit m1's role.
+	if status, b := e.api("POST", "/api/devices/"+byMachine["m1"].ID+"/approve", e.adminToken, map[string]any{"role": "client"}); status != http.StatusOK {
+		t.Fatalf("approve m1: %d %s", status, b)
+	}
+	if got := e.connectRole("client", key.Token, "m1"); got != "auth_ok" {
+		t.Fatalf("m1 as client: got %q want auth_ok", got)
+	}
+	if got := e.connectRole("client", key.Token, "m2"); got != "device_pending" {
+		t.Fatalf("m2 must not inherit m1 approval: got %q want device_pending", got)
+	}
+
+	// Multiple receivers for the same key are allowed to be online at once.
+	for _, m := range []string{"m2", "m3"} {
+		if status, b := e.api("POST", "/api/devices/"+byMachine[m].ID+"/approve", e.adminToken, map[string]any{"role": "receiver"}); status != http.StatusOK {
+			t.Fatalf("approve %s: %d %s", m, status, b)
+		}
+	}
+	openReceiver := func(machine string) *wire.Conn {
+		nc, err := wire.Dial(e.control, wire.DialOptions{Timeout: 2 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn := wire.NewConn(nc)
+		if err := conn.WriteMessage(&wire.Message{Type: "auth", Role: "receiver", Token: key.Token, MachineID: machine}); err != nil {
+			t.Fatal(err)
+		}
+		_ = nc.SetReadDeadline(time.Now().Add(3 * time.Second))
+		m, err := conn.ReadMessage()
+		if err != nil || m.Type != "auth_ok" {
+			t.Fatalf("receiver %s connect: %v %+v", machine, err, m)
+		}
+		return conn
+	}
+	r2 := openReceiver("m2")
+	defer r2.Close()
+	r3 := openReceiver("m3")
+	defer r3.Close()
+	// Both connections are still open at this point (r2 was not closed when r3 connected).
+	// They must be attributed to their own device records: no phantom "rcv_"
+	// online rows, and both device rows show online.
+	devs = e.listDevices()
+	if len(devs) != 3 {
+		t.Fatalf("want 3 device rows (no phantom receiver rows), got %d: %+v", len(devs), devs)
+	}
+	for _, d := range devs {
+		if d.MachineID == "m2" || d.MachineID == "m3" {
+			if !d.Online {
+				t.Fatalf("receiver %s should be online: %+v", d.MachineID, d)
+			}
+		}
+	}
+	if got := e.connectRole("receiver", key.Token, "m1"); got != "auth_err" {
+		t.Fatalf("client-role m1 as receiver: got %q want auth_err", got)
+	}
+}

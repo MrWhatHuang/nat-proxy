@@ -366,8 +366,6 @@ func (s *Server) handlePatchKey(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Enabled != nil && !*req.Enabled {
 		s.kickKey(keyID)
-	} else if req.Enabled != nil && *req.Enabled {
-		s.clearKick(keyID) // re-enabling lets the client connect again
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"key": s.viewKey(key)})
 }
@@ -516,8 +514,7 @@ func (s *Server) handleRotateKey(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "密钥不存在")
 		return
 	}
-	s.kickKey(keyID)   // force the old-token client to re-auth with the new token
-	s.clearKick(keyID) // rotating the key re-arms the client
+	s.kickKey(keyID) // force the old-token client to re-auth with the new token
 	writeJSON(w, http.StatusOK, map[string]any{"key": s.viewKey(key)})
 }
 
@@ -540,11 +537,11 @@ func (s *Server) kickKey(id string) {
 	}
 }
 
-// kickKeyPermanent force-offlines a key and prevents it from reconnecting
-// until an administrator clears the mark (approve / enable / rotate).
-func (s *Server) kickKeyPermanent(id string) {
+// kickConnOnce force-disconnects a live client for the admin "下线" action.
+// It is a one-shot action: the client may reconnect afterwards and will be
+// accepted again (use deny / delete key to block permanently).
+func (s *Server) kickConnOnce(id string) {
 	s.mu.Lock()
-	s.kicked[id] = true
 	cc := s.clients[id]
 	var ids []string
 	for sid, st := range s.streams {
@@ -554,20 +551,11 @@ func (s *Server) kickKeyPermanent(id string) {
 	}
 	s.mu.Unlock()
 	if cc != nil {
-		// Tell the client it was kicked so it stops reconnecting.
-		_ = cc.conn.WriteMessage(&wire.Message{Type: "auth_err", Error: "kicked: 已被管理员下线，请勿自动重连"})
 		cc.close()
 	}
 	for _, sid := range ids {
 		s.failStream(sid, "已被管理员下线")
 	}
-}
-
-// clearKick removes the force-offline mark for a key.
-func (s *Server) clearKick(id string) {
-	s.mu.Lock()
-	delete(s.kicked, id)
-	s.mu.Unlock()
 }
 
 type overviewResponse struct {

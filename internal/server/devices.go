@@ -311,16 +311,24 @@ func (s *Server) handleDeviceAuth(c *wire.Conn, m *wire.Message) {
 	_ = c.Close()
 }
 
-// deviceRoleFor returns the assigned role for a key+machine pair when the
-// device has been approved, and whether it is still pending/denied.
-func (s *Server) deviceRoleFor(keyID, machineID string) (role string, status string) {
+// deviceFor returns the device record for a key+machine pair, if any.
+func (s *Server) deviceFor(keyID, machineID string) *Device {
 	if strings.TrimSpace(machineID) == "" {
-		return "", ""
+		return nil
 	}
 	for _, d := range s.devices.List() {
 		if d.KeyID == keyID && d.MachineID == machineID {
-			return d.Role, d.Status
+			return d
 		}
+	}
+	return nil
+}
+
+// deviceRoleFor returns the assigned role for a key+machine pair when the
+// device has been approved, and whether it is still pending/denied.
+func (s *Server) deviceRoleFor(keyID, machineID string) (role string, status string) {
+	if d := s.deviceFor(keyID, machineID); d != nil {
+		return d.Role, d.Status
 	}
 	return "", ""
 }

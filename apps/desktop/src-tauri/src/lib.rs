@@ -132,8 +132,6 @@ pub struct AppState {
     /// set by the tray menu's "完全退出" so the window close handler lets the
     /// window close instead of hiding it back into the tray
     quitting: AtomicBool,
-    /// app handle, so a kicked session can quit the whole process
-    app: Mutex<Option<tauri::AppHandle>>,
 }
 
 struct Session {
@@ -144,8 +142,6 @@ struct Session {
     role: Arc<Mutex<Option<DeviceRole>>>,
     /// last error / status text for the UI
     last_error: Arc<Mutex<Option<String>>>,
-    /// set when the server force-offlined this session (kicked)
-    kicked: Arc<AtomicBool>,
 }
 
 fn dial_options(tls_ca: Option<String>, tls_skip_verify: bool) -> DialOptions {
@@ -269,18 +265,16 @@ fn spawn_key(
     let cancel = CancellationToken::new();
     let role_slot: Arc<Mutex<Option<DeviceRole>>> = Arc::new(Mutex::new(None));
     let err_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-    let kicked_slot: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
     let sender_status: Arc<SenderStatus> = Arc::new(SenderStatus::default());
 
     let rx_slot: Arc<tokio::sync::Mutex<Option<Receiver>>> =
         Arc::new(tokio::sync::Mutex::new(None));
-    let (role_slot2, err_slot2, sender2, cancel2, rx_slot2, kicked2) = (
+    let (role_slot2, err_slot2, sender2, cancel2, rx_slot2) = (
         role_slot.clone(),
         err_slot.clone(),
         sender_status.clone(),
         cancel.clone(),
         rx_slot.clone(),
-        kicked_slot.clone(),
     );
     let server2 = server.clone();
     let keyval2 = keyval.clone();
@@ -291,11 +285,7 @@ fn spawn_key(
         let role = match wait_for_approval(&server2, &keyval2, &info2, &dial2, &cancel2).await {
             Ok(r) => r,
             Err(e) => {
-                let msg = format!("{e:#}");
-                if msg.contains("kicked") {
-                    kicked2.store(true, Ordering::SeqCst);
-                }
-                *err_slot2.lock().unwrap() = Some(msg);
+                *err_slot2.lock().unwrap() = Some(format!("{e:#}"));
                 return;
             }
         };
@@ -313,11 +303,7 @@ fn spawn_key(
                     status: Some(sender2.clone()),
                 };
                 if let Err(e) = run_client(cfg, cancel2.clone()).await {
-                    let msg = format!("{e:#}");
-                    if msg.contains("kicked") {
-                        kicked2.store(true, Ordering::SeqCst);
-                    }
-                    *err_slot2.lock().unwrap() = Some(msg);
+                    *err_slot2.lock().unwrap() = Some(format!("{e:#}"));
                 }
             }
             DeviceRole::Receiver => {
@@ -331,11 +317,7 @@ fn spawn_key(
                 });
                 *rx_slot2.lock().await = Some(rx.clone());
                 if let Err(e) = rx.run(cancel2.clone()).await {
-                    let msg = format!("{e:#}");
-                    if msg.contains("kicked") {
-                        kicked2.store(true, Ordering::SeqCst);
-                    }
-                    *err_slot2.lock().unwrap() = Some(msg);
+                    *err_slot2.lock().unwrap() = Some(format!("{e:#}"));
                 }
             }
         }
@@ -347,7 +329,6 @@ fn spawn_key(
         sender_status: Some(sender_status),
         role: role_slot,
         last_error: err_slot,
-        kicked: kicked_slot,
     };
     state.sessions.lock().unwrap().insert(sk, session);
     Ok(())
@@ -442,23 +423,6 @@ async fn key_status(state: State<'_, AppState>) -> Result<Vec<KeyStatus>, String
             })
             .collect()
     };
-    // If any session was force-offlined by the server, quit the whole process.
-    let kicked = {
-        let guard = state.sessions.lock().unwrap();
-        guard.values().any(|s| {
-            s.kicked.load(Ordering::SeqCst)
-                || s.sender_status
-                    .as_ref()
-                    .map(|st| st.snapshot().kicked)
-                    .unwrap_or(false)
-        })
-    };
-    if kicked {
-        if let Some(app) = state.app.lock().unwrap().clone() {
-            state.quitting.store(true, Ordering::SeqCst);
-            app.exit(0);
-        }
-    }
     let mut out = Vec::new();
     for conn in cfg.connections.iter() {
         for key in conn.keys.iter() {
@@ -664,11 +628,6 @@ pub fn run() {
             ..Default::default()
         })
         .setup(|app| {
-            // Remember the app handle so a server-forced offline (kicked) can
-            // quit the whole process from the status poll.
-            if let Some(state) = app.try_state::<AppState>() {
-                *state.app.lock().unwrap() = Some(app.handle().clone());
-            }
             let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "完全退出", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_item, &quit_item])?;

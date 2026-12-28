@@ -123,7 +123,7 @@ func (s *Server) viewDevice(d *Device, k *Key) deviceView {
 	}
 	s.mu.Lock()
 	if d.Role == deviceRoleClient {
-		if cc := s.clients[d.KeyID]; cc != nil {
+		if cc := s.clients[d.KeyID]; cc != nil && cc.deviceID == d.ID {
 			v.Online = true
 			v.RemoteAddr = cc.remote
 			v.ConnectedAt = cc.connectedAt.Format(time.RFC3339)
@@ -174,7 +174,6 @@ func (s *Server) handleApproveDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A role change invalidates any live session under the old role.
-	s.clearKick(dev.KeyID)
 	s.kickKey(dev.KeyID)
 	writeJSON(w, http.StatusOK, map[string]any{"device": s.viewDevice(updated, s.mustKey(dev.KeyID))})
 }
@@ -274,7 +273,7 @@ func (s *Server) handleKickConn(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusNotFound, "该发送端不在线")
 			return
 		}
-		s.kickKeyPermanent(req.ID)
+		s.kickConnOnce(req.ID)
 	case deviceRoleReceiver:
 		s.mu.Lock()
 		rc := s.receivers[req.ID]
