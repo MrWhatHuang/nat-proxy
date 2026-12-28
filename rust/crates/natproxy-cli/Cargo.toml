@@ -1,0 +1,17 @@
+[package]
+name = "natproxy-cli"
+description = "natproxy Rust client/receiver CLI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "natproxy-rs"
+path = "src/main.rs"
+
+[dependencies]
+natproxy-core = { path = "../natproxy-core" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
+tokio-util = "0.7"
+clap = { version = "4", features = ["derive", "env"] }
+anyhow = "1"

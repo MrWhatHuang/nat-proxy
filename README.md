@@ -346,6 +346,18 @@ docs/DESIGN.md         协议与设计说明
 
 更多设计细节见 [docs/DESIGN.md](docs/DESIGN.md)。
 
+### Rust 版 client / receiver
+
+`rust/` 下有 `client`（发送端）与 `receiver`（接收端）的 Rust 实现，和 Go `server` 同一协议（`natproxy-core` 库 + `natproxy-rs` CLI）：
+
+```bash
+cd rust && cargo build --release
+target/release/natproxy-rs client   --server 127.0.0.1:7000 --key npk_xxx --tls-ca ./data/tls-selfsigned.crt
+target/release/natproxy-rs receiver --server 127.0.0.1:7000 --token npr_xxx --tls-ca ./data/tls-selfsigned.crt
+```
+
+详见 [rust/README.md](rust/README.md)。
+
 ## License
 
 本项目采用 MIT License，详见 [LICENSE](LICENSE)。

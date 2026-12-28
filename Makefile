@@ -1,7 +1,7 @@
 BIN := natproxy
 GO ?= go
 
-.PHONY: build test test-race vet fmt cross windows macos clean
+.PHONY: build test test-race vet fmt cross windows macos rust-build rust-test rust-e2e clean
 
 build:
 	mkdir -p bin
@@ -39,3 +39,12 @@ windows:
 
 clean:
 	rm -rf bin dist
+
+rust-build:
+	cd rust && cargo build --release
+
+rust-test:
+	cd rust && cargo test --workspace
+
+rust-e2e:
+	./scripts/rust-e2e.sh
