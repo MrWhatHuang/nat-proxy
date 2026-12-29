@@ -69,6 +69,7 @@ type Receiver struct {
 	lastErr     string
 	pending     map[string]chan *wire.Message
 	mappings    map[string]*mapping
+	lastLocal   map[string]string // service -> last local addr (port reuse)
 	mappingOnce sync.Once
 }
 
@@ -78,10 +79,11 @@ func New(cfg Config) *Receiver {
 		cfg.Dial.Timeout = 10 * time.Second
 	}
 	return &Receiver{
-		cfg:      cfg,
-		log:      log.New(os.Stderr, "[receiver] ", log.LstdFlags),
-		pending:  make(map[string]chan *wire.Message),
-		mappings: make(map[string]*mapping),
+		cfg:       cfg,
+		log:       log.New(os.Stderr, "[receiver] ", log.LstdFlags),
+		pending:   make(map[string]chan *wire.Message),
+		mappings:  make(map[string]*mapping),
+		lastLocal: make(map[string]string),
 	}
 }
 
@@ -226,7 +228,14 @@ func (r *Receiver) runConn(ctx context.Context) error {
 		switch m.Type {
 		case "ping":
 			_ = conn.WriteMessage(&wire.Message{Type: "pong", TS: m.TS})
-		case "services", "open_ok", "open_err":
+		case "services":
+			if m.Req == "" {
+				// Unsolicited push from the server after a service changed.
+				r.handleServicesPush(m.Services)
+			} else {
+				r.dispatch(m.Req, m)
+			}
+		case "open_ok", "open_err":
 			r.dispatch(m.Req, m)
 		case "stream_err":
 			r.log.Printf("流错误: %s: %s", m.Stream, m.Error)
@@ -269,6 +278,27 @@ func (r *Receiver) dispatch(req string, m *wire.Message) {
 		case ch <- m:
 		default:
 		}
+	}
+}
+
+// handleServicesPush reacts to an unsolicited service-list update from the
+// server. Services that were disabled or deleted are gone from the list, so
+// their local mappings must stop immediately.
+func (r *Receiver) handleServicesPush(svcs []wire.ServiceInfo) {
+	allowed := make(map[string]bool, len(svcs))
+	for _, sv := range svcs {
+		allowed[sv.Name] = true
+	}
+	r.mu.Lock()
+	var ids []string
+	for id, m := range r.mappings {
+		if !allowed[m.service] {
+			ids = append(ids, id)
+		}
+	}
+	r.mu.Unlock()
+	for _, id := range ids {
+		r.RemoveMapping(id)
 	}
 }
 
@@ -333,9 +363,27 @@ func (r *Receiver) AddMapping(ctx context.Context, service, local string) (Mappi
 	if local == "" {
 		local = "127.0.0.1:0"
 	}
-	ln, err := net.Listen("tcp", local)
-	if err != nil {
-		return MappingInfo{}, fmt.Errorf("本地端口监听失败: %w", err)
+	// “127.0.0.1:0” means let the OS pick a free port. Try the address this
+	// service used last time first so re-mapping keeps the same local port.
+	candidates := []string{local}
+	if local == "127.0.0.1:0" {
+		r.mu.Lock()
+		prev := r.lastLocal[service]
+		r.mu.Unlock()
+		if prev != "" {
+			candidates = []string{prev, local}
+		}
+	}
+	var ln net.Listener
+	var err error
+	for i, cand := range candidates {
+		ln, err = net.Listen("tcp", cand)
+		if err == nil {
+			break
+		}
+		if i == len(candidates)-1 {
+			return MappingInfo{}, fmt.Errorf("本地端口监听失败: %w", err)
+		}
 	}
 	m := &mapping{
 		id:        wire.RandomID("m_"),
@@ -346,6 +394,7 @@ func (r *Receiver) AddMapping(ctx context.Context, service, local string) (Mappi
 	}
 	r.mu.Lock()
 	r.mappings[m.id] = m
+	r.lastLocal[service] = m.localAddr
 	r.mu.Unlock()
 	go r.acceptLoop(m)
 	return m.info(), nil

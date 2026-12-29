@@ -4,7 +4,7 @@
 //! services, and exposes any of them as a local TCP/HTTP endpoint through a
 //! small embedded web console.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -102,6 +102,9 @@ struct ReceiverInner {
     conn: Mutex<Option<ConnSlot>>,
     pending: Mutex<HashMap<String, oneshot::Sender<Message>>>,
     mappings: Mutex<HashMap<String, Arc<Mapping>>>,
+    /// Last local address used for each service, so re-mapping the same
+    /// service tries to reuse the same local port ("跟上次保持一致").
+    preferred_local: Mutex<HashMap<String, String>>,
     next_conn_id: AtomicU64,
 }
 
@@ -119,6 +122,7 @@ impl Receiver {
                 conn: Mutex::new(None),
                 pending: Mutex::new(HashMap::new()),
                 mappings: Mutex::new(HashMap::new()),
+                preferred_local: Mutex::new(HashMap::new()),
                 next_conn_id: AtomicU64::new(0),
             }),
         }
@@ -314,8 +318,14 @@ impl Receiver {
                         .await;
                 }
                 "services" | "open_ok" | "open_err" => {
-                    let req = m.req.clone();
-                    self.dispatch(req.as_deref(), m);
+                    // An unsolicited "services" message (no Req) is a push from
+                    // the server after a service was added/changed/disabled.
+                    if m.kind == "services" && m.req.as_deref().unwrap_or("").is_empty() {
+                        self.handle_services_push(m.services.unwrap_or_default());
+                    } else {
+                        let req = m.req.clone();
+                        self.dispatch(req.as_deref(), m);
+                    }
                 }
                 "stream_err" => {
                     eprintln!(
@@ -354,6 +364,26 @@ impl Receiver {
             if let Some(tx) = tx {
                 let _ = tx.send(m);
             }
+        }
+    }
+
+    /// Handle a server-pushed service list: stop local mappings whose service
+    /// is no longer available (disabled / deleted).
+    fn handle_services_push(&self, services: Vec<ServiceInfo>) {
+        let allowed: HashSet<String> = services.into_iter().map(|s| s.name).collect();
+        let ids: Vec<String> = {
+            let guard = self.inner.mappings.lock().unwrap();
+            guard
+                .iter()
+                .filter(|(_, m)| !allowed.contains(&m.service))
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        for id in ids {
+            if let Some(m) = self.inner.mappings.lock().unwrap().get(&id).cloned() {
+                eprintln!("[receiver] 服务已停用或删除，停止本地映射: {}", m.service);
+            }
+            self.remove_mapping(&id);
         }
     }
 
@@ -419,10 +449,59 @@ impl Receiver {
         } else {
             local
         };
-        let listener = TcpListener::bind(local)
-            .await
-            .with_context(|| format!("本地端口监听失败: {local}"))?;
+        // "127.0.0.1:0" means "any free port": first try the port this service
+        // used last time so re-mapping keeps the same local address.
+        let auto = local == "127.0.0.1:0";
+        let mut candidates: Vec<String> = Vec::new();
+        if auto {
+            if let Some(prev) = self
+                .inner
+                .preferred_local
+                .lock()
+                .unwrap()
+                .get(service)
+                .cloned()
+            {
+                candidates.push(prev);
+            }
+        }
+        candidates.push(local.to_string());
+        let mut listener = None;
+        let mut last_err = None;
+        for (idx, cand) in candidates.iter().enumerate() {
+            // The previous listener is closed asynchronously when a mapping
+            // is removed; give it a brief moment to release the cached port.
+            let attempts = if auto && idx == 0 { 20 } else { 1 };
+            for attempt in 0..attempts {
+                match TcpListener::bind(cand.as_str()).await {
+                    Ok(l) => {
+                        listener = Some(l);
+                        break;
+                    }
+                    Err(e) => {
+                        last_err = Some(e);
+                        if attempt + 1 < attempts {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                    }
+                }
+            }
+            if listener.is_some() {
+                break;
+            }
+        }
+        let listener = listener.ok_or_else(|| {
+            let e = last_err
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "unknown error".to_string());
+            anyhow!("本地端口监听失败: {local}: {e}")
+        })?;
         let local_addr = listener.local_addr()?.to_string();
+        self.inner
+            .preferred_local
+            .lock()
+            .unwrap()
+            .insert(service.to_string(), local_addr.clone());
         let id = wire::random_id("m_");
         let created_at_str = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
         let m = Arc::new(Mapping {
@@ -785,5 +864,40 @@ async fn ui_remove_mapping(State(rx): State<Receiver>, Path(id): Path<String>) -
             Json(serde_json::json!({"error": "映射不存在"})),
         )
             .into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn local_receiver() -> Receiver {
+        Receiver::new(ReceiverConfig::default())
+    }
+
+    #[tokio::test]
+    async fn add_mapping_reuses_last_local_port() {
+        let rx = local_receiver();
+        let first = rx.add_mapping("svc", "127.0.0.1:0").await.unwrap();
+        assert!(rx.remove_mapping(&first.id));
+        let second = rx.add_mapping("svc", "127.0.0.1:0").await.unwrap();
+        assert_eq!(first.local_addr, second.local_addr);
+        rx.remove_mapping(&second.id);
+    }
+
+    #[tokio::test]
+    async fn services_push_stops_mapping_for_removed_service() {
+        let rx = local_receiver();
+        let keep = rx.add_mapping("keep", "127.0.0.1:0").await.unwrap();
+        let gone = rx.add_mapping("gone", "127.0.0.1:0").await.unwrap();
+        rx.handle_services_push(vec![ServiceInfo {
+            name: "keep".into(),
+            ..Default::default()
+        }]);
+        let list = rx.mapping_list();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, keep.id);
+        assert!(!list.iter().any(|m| m.id == gone.id));
+        rx.remove_mapping(&keep.id);
     }
 }

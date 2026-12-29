@@ -115,6 +115,8 @@ func (c *Client) runOnce(ctx context.Context) error {
 		switch m.Type {
 		case "ping":
 			_ = conn.WriteMessage(&wire.Message{Type: "pong", TS: m.TS})
+		case "services":
+			c.log.Printf("服务列表已更新：共 %d 个服务", len(m.Services))
 		case "dial":
 			go c.handleDial(conn, m)
 		}

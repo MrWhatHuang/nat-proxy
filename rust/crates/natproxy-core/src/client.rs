@@ -188,6 +188,15 @@ async fn session_loop(cfg: &ClientConfig, cancel: &CancellationToken) -> Result<
                 .await
                 .context("发送 pong")?;
             }
+            "services" => {
+                // The server pushes a fresh service list when the admin adds /
+                // changes / disables a service for this key.
+                let svcs = m.services.unwrap_or_default();
+                eprintln!("[client] 服务列表已更新：共 {} 个服务", svcs.len());
+                if let Some(st) = &cfg.status {
+                    st.set_services(svcs);
+                }
+            }
             "dial" => {
                 if let Some(st) = &cfg.status {
                     st.stream_started();
