@@ -131,6 +131,7 @@
 
   /* ---- cards ---- */
   .cards { display:grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap:14px; }
+  #receiver-cards { grid-template-columns: 1fr; }
   .card { background:var(--panel); border:1px solid var(--line); border-radius:13px; overflow:hidden; display:flex; flex-direction:column; }
   .card-head { padding:13px 15px; border-bottom:1px solid var(--line); display:flex; align-items:flex-start; justify-content:space-between; gap:10px; }
   .card-title { font-size:14px; font-weight:650; display:flex; align-items:center; gap:8px; }
@@ -142,6 +143,12 @@
   .svc .name { font-weight:600; font-size:12.5px; }
   .svc .target { color:var(--muted); font-size:11.5px; }
   .svc .grow { flex:1; min-width:0; }
+  .svc .map-addr { display:inline-flex; align-items:center; gap:4px; min-width:0; }
+  .svc .map-addr a { color:var(--accent); text-decoration:none; }
+  .svc .map-addr a:hover { text-decoration:underline; }
+  .icon-btn { padding:2px 5px; border:1px solid transparent; background:transparent; color:var(--muted); display:inline-flex; align-items:center; border-radius:6px; }
+  .icon-btn:hover { color:var(--text); background:#16233a; border-color:var(--line); }
+  .icon-btn svg { width:13px; height:13px; display:block; }
   .map-list { display:grid; gap:7px; }
   .map { display:flex; align-items:center; gap:8px; padding:8px 10px; border:1px solid var(--line-soft); border-radius:9px; background:#0e182a; }
   .map a { color:var(--accent); text-decoration:none; }
@@ -275,10 +282,22 @@
   const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
   const errMsg = (e) => (e && e.message) ? e.message : String(e);
   function toast(msg, err) { const el = document.createElement('div'); el.className='toast'+(err?' err':''); el.textContent=msg; $('#toast').appendChild(el); setTimeout(()=>el.remove(),3400); }
+  async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); return true; } catch (e) {}
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch (e) { return false; }
+  }
   const sk = (c, k) => c + '/' + k;
   const roleLabel = (r) => r === 'client' ? '发送端' : (r === 'receiver' ? '接收端' : '待审批');
   const stateLabel = (s) => ({ idle:'未启动', registering:'上报中', pending:'等待审批', connecting:'连接中', online:'在线', error:'异常', denied:'已拒绝' }[s] || s);
   const stateDot = (s) => s === 'online' ? 'ok' : (s === 'pending' || s === 'connecting' || s === 'registering' ? 'warn' : '');
+  const COPY_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"></rect><path d="M5 15V5a2 2 0 0 1 2-2h10"></path></svg>';
 
   // ---- titlebar ----
   if (win && win.getCurrentWindow) {
@@ -429,23 +448,28 @@
       const services = data.services || [];
       const mappings = data.mappings || [];
       const svcRows = services.length ? services.map((v) => {
-        const mapped = mappings.some((m) => m.service === v.name);
+        const m = mappings.find((x) => x.service === v.name);
+        const mapped = !!m;
+        let addrHtml = '';
+        if (m) {
+          const url = 'http://' + m.local_addr;
+          const link = v.protocol === 'http'
+            ? '<a class="mono" href="' + esc(url) + '" target="_blank" rel="noreferrer" data-act="open-link" data-url="' + esc(url) + '">' + esc(url) + '</a>'
+            : '<span class="mono">' + esc(m.local_addr) + '</span>';
+          addrHtml = '<span class="map-addr"><span class="muted">→</span> ' + link +
+            '<button class="icon-btn" data-act="copy" data-text="' + esc(v.protocol === 'http' ? url : m.local_addr) + '" title="复制地址">' + COPY_ICON + '</button>' +
+            '<span class="muted" style="font-size:11.5px">' + m.active_conns + ' / ' + m.total_conns + '</span></span>';
+        }
+        const action = mapped
+          ? '<button class="sm danger" data-act="unmap" data-conn="' + esc(st.conn_id) + '" data-key="' + esc(st.key_id) + '" data-id="' + esc(m.id) + '">停止</button>'
+          : '<button class="sm primary" data-act="map" data-conn="' + esc(st.conn_id) + '" data-key="' + esc(st.key_id) + '" data-svc="' + esc(v.name) + '"' + (v.online ? '' : ' disabled') + '>映射</button>';
         return '<div class="svc"><span class="badge ' + esc(v.protocol) + '">' + esc(v.protocol) + '</span>' +
           '<div class="grow"><div class="name">' + esc(v.name) + '</div><div class="target mono">' + esc(v.target) + '</div></div>' +
           (v.online ? '<span class="badge on">在线</span>' : '<span class="badge off">离线</span>') +
-          '<button class="sm primary" data-act="map" data-conn="' + esc(st.conn_id) + '" data-key="' + esc(st.key_id) + '" data-svc="' + esc(v.name) + '"' + (v.online && !mapped ? '' : ' disabled') + '>' + (mapped ? '已映射' : '映射') + '</button></div>';
+          addrHtml + action + '</div>';
       }).join('') : '<div class="muted" style="font-size:12px">暂无可用服务（发送端离线或未配置服务）</div>';
-      const mapRows = mappings.length ? mappings.map((m) => {
-        const svc = services.find((x) => x.name === m.service);
-        let addr = '<span class="mono">' + esc(m.local_addr) + '</span>';
-        if (svc && svc.protocol === 'http') addr = '<a class="mono" href="http://' + esc(m.local_addr) + '" target="_blank" rel="noreferrer">http://' + esc(m.local_addr) + '</a>';
-        return '<div class="map"><span class="grow"><b>' + esc(m.service) + '</b> → ' + addr + '</span>' +
-          '<span class="muted" style="font-size:11.5px">' + m.active_conns + ' / ' + m.total_conns + '</span>' +
-          '<button class="sm danger" data-act="unmap" data-conn="' + esc(st.conn_id) + '" data-key="' + esc(st.key_id) + '" data-id="' + esc(m.id) + '">停止</button></div>';
-      }).join('') : '<div class="muted" style="font-size:12px">尚无本地映射</div>';
       return '<div class="card">' + cardHead(connName(st.conn_id), '<span class="mono">' + esc(st.key_masked) + '</span> · ' + esc(stateLabel(st.state)), stateDot(st.state)) +
-        '<div class="card-body"><div class="muted" style="font-size:11.5px">服务端上的发送端服务</div><div class="svc-list">' + svcRows + '</div>' +
-        '<div class="muted" style="font-size:11.5px;margin-top:4px">本地映射</div><div class="map-list">' + mapRows + '</div></div>' +
+        '<div class="card-body"><div class="muted" style="font-size:11.5px">服务端上的发送端服务</div><div class="svc-list">' + svcRows + '</div></div>' +
         '<div class="card-foot"><button class="sm" data-act="restart" data-conn="' + esc(st.conn_id) + '" data-key="' + esc(st.key_id) + '">重新连接</button>' +
         (st.error ? '<span class="formerr" style="margin:0">' + esc(st.error) + '</span>' : '') + '</div></div>';
     }).join('');
@@ -564,7 +588,17 @@
     const act = el.dataset.act;
     const ci = el.dataset.conn;
     try {
-      if (act === 'map') {
+      if (act === 'open-link') {
+        if (invoke) {
+          ev.preventDefault();
+          const url = el.dataset.url || el.getAttribute('href') || '';
+          try { await invoke('open_url', { url }); } catch (e) { toast(errMsg(e), true); }
+        }
+      } else if (act === 'copy') {
+        const text = el.dataset.text || '';
+        const ok = await copyText(text);
+        toast(ok ? '已复制：' + text : '复制失败', !ok);
+      } else if (act === 'map') {
         const r = await invoke('receiver_add_mapping', { connId: el.dataset.conn, keyId: el.dataset.key, service: el.dataset.svc });
         toast('已映射：' + r.local_addr);
         await refreshStatus();

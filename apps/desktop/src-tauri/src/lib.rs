@@ -122,6 +122,30 @@ fn save_config(cfg: &AppConfig) -> Result<(), String> {
     Ok(())
 }
 
+fn mapping_cache_path() -> PathBuf {
+    config_path().with_file_name("mapping-cache.json")
+}
+
+/// "connID/keyID/service" -> last local address this service was mapped to.
+/// Re-mapping a service tries this address first so the local port stays
+/// stable across stop/start and across app restarts.
+fn load_mapping_cache() -> BTreeMap<String, String> {
+    std::fs::read(mapping_cache_path())
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn save_mapping_cache(cache: &BTreeMap<String, String>) {
+    let p = mapping_cache_path();
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(b) = serde_json::to_vec_pretty(cache) {
+        let _ = std::fs::write(&p, b);
+    }
+}
+
 // --- runtime state ----------------------------------------------------------
 
 #[derive(Default)]
@@ -129,6 +153,8 @@ pub struct AppState {
     config: Mutex<AppConfig>,
     /// runtime sessions keyed by "connID/keyID"
     sessions: Mutex<BTreeMap<String, Session>>,
+    /// last successful local mapping address, keyed by "connID/keyID/service"
+    mapping_cache: Mutex<BTreeMap<String, String>>,
     /// set by the tray menu's "完全退出" so the window close handler lets the
     /// window close instead of hiding it back into the tray
     quitting: AtomicBool,
@@ -537,9 +563,30 @@ async fn receiver_add_mapping(
     let Some(rx) = rx else {
         return Err("接收端未就绪".into());
     };
-    rx.add_mapping(service.trim(), "127.0.0.1:0")
-        .await
-        .map_err(|e| format!("{e:#}"))
+    let svc = service.trim().to_string();
+    let cache_key = format!("{conn_id}/{key_id}/{svc}");
+    let cached = state.mapping_cache.lock().unwrap().get(&cache_key).cloned();
+    let mi = match cached {
+        Some(addr) => match rx.add_mapping(&svc, &addr).await {
+            Ok(m) => m,
+            // The cached port may have been taken by something else; fall
+            // back to an OS-assigned free port.
+            Err(_) => rx
+                .add_mapping(&svc, "127.0.0.1:0")
+                .await
+                .map_err(|e| format!("{e:#}"))?,
+        },
+        None => rx
+            .add_mapping(&svc, "127.0.0.1:0")
+            .await
+            .map_err(|e| format!("{e:#}"))?,
+    };
+    {
+        let mut cache = state.mapping_cache.lock().unwrap();
+        cache.insert(cache_key, mi.local_addr.clone());
+        save_mapping_cache(&cache);
+    }
+    Ok(mi)
 }
 
 #[tauri::command]
@@ -580,6 +627,40 @@ async fn receiver_mappings(
     };
     let rx = slot.lock().await.clone();
     Ok(rx.map(|r| r.mapping_list()).unwrap_or_default())
+}
+
+// --- external links ---------------------------------------------------------
+
+/// Open an http(s) URL in the system browser. Tauri's webview does not follow
+/// `<a target="_blank">` links by default, so the receiver UI calls this.
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    let url = url.trim();
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err("只允许打开 http/https 链接".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(url)
+            .spawn()
+            .map_err(|e| format!("打开浏览器失败: {e}"))?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn()
+            .map_err(|e| format!("打开浏览器失败: {e}"))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(url)
+            .spawn()
+            .map_err(|e| format!("打开浏览器失败: {e}"))?;
+    }
+    Ok(())
 }
 
 // --- tray / window lifecycle -----------------------------------------------
@@ -625,6 +706,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(AppState {
             config: Mutex::new(cfg),
+            mapping_cache: Mutex::new(load_mapping_cache()),
             ..Default::default()
         })
         .setup(|app| {
@@ -684,6 +766,7 @@ pub fn run() {
             receiver_add_mapping,
             receiver_remove_mapping,
             receiver_mappings,
+            open_url,
         ])
         .build(tauri::generate_context!())
         .expect("error while building natproxy desktop")
