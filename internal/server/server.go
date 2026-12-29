@@ -600,6 +600,57 @@ func (s *Server) serviceInfosForKey(k *Key, online bool) []wire.ServiceInfo {
 	return out
 }
 
+// pushServiceList pushes the current service list to every connected peer so
+// changes made in the admin service management (新增 / 停用 / 删除服务) take
+// effect without reconnecting:
+//   - clients get only their own key's services (the "sender" view);
+//   - receivers get the global list; a receiver that still has a local
+//     mapping for a service that is no longer in the list stops it.
+//
+// The message uses Type "services" with an empty Req, which distinguishes an
+// unsolicited push from the reply to a receiver's "list" request.
+func (s *Server) pushServiceList() {
+	s.mu.Lock()
+	recvs := make([]*receiverConn, 0, len(s.receivers))
+	for _, rc := range s.receivers {
+		recvs = append(recvs, rc)
+	}
+	ccs := make([]*clientConn, 0, len(s.clients))
+	for _, cc := range s.clients {
+		ccs = append(ccs, cc)
+	}
+	s.mu.Unlock()
+
+	if len(recvs) > 0 {
+		list := s.serviceList()
+		for _, rc := range recvs {
+			_ = rc.conn.WriteMessage(&wire.Message{Type: "services", Services: list})
+		}
+	}
+	for _, cc := range ccs {
+		key, ok := s.store.Get(cc.keyID)
+		if !ok {
+			continue
+		}
+		_ = cc.conn.WriteMessage(&wire.Message{Type: "services", Services: s.serviceInfosForKey(key, true)})
+	}
+}
+
+// failStreamsForService aborts pending streams belonging to one service.
+func (s *Server) failStreamsForService(keyID, serviceName, reason string) {
+	s.mu.Lock()
+	var ids []string
+	for id, st := range s.streams {
+		if st.keyID == keyID && st.service == serviceName {
+			ids = append(ids, id)
+		}
+	}
+	s.mu.Unlock()
+	for _, id := range ids {
+		s.failStream(id, reason)
+	}
+}
+
 func (s *Server) handleOpen(rc *receiverConn, m *wire.Message) {
 	fail := func(msg string) {
 		_ = rc.conn.WriteMessage(&wire.Message{Type: "open_err", Req: m.Req, Error: msg})

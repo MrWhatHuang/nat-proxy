@@ -315,6 +315,7 @@ func (s *Server) handleCreateKey(w http.ResponseWriter, r *http.Request) {
 	if fresh, ok := s.store.Get(key.ID); ok {
 		key = fresh
 	}
+	s.pushServiceList()
 	writeJSON(w, http.StatusCreated, map[string]any{"key": s.viewKey(key)})
 }
 
@@ -367,6 +368,7 @@ func (s *Server) handlePatchKey(w http.ResponseWriter, r *http.Request) {
 	if req.Enabled != nil && !*req.Enabled {
 		s.kickKey(keyID)
 	}
+	s.pushServiceList()
 	writeJSON(w, http.StatusOK, map[string]any{"key": s.viewKey(key)})
 }
 
@@ -391,6 +393,7 @@ func (s *Server) handleCreateService(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.pushServiceList()
 	writeJSON(w, http.StatusCreated, map[string]any{"service": sv})
 }
 
@@ -445,6 +448,12 @@ func (s *Server) handlePatchService(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if req.Enabled != nil && !*req.Enabled {
+		// A disabled service disappears from every peer's list; also cut any
+		// stream that is still being relayed for it.
+		s.failStreamsForService(keyID, sv.Name, "服务已停用: "+sv.Name)
+	}
+	s.pushServiceList()
 	writeJSON(w, http.StatusOK, map[string]any{"service": sv})
 }
 
@@ -471,17 +480,8 @@ func (s *Server) handleDeleteService(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "服务不存在")
 		return
 	}
-	s.mu.Lock()
-	var ids []string
-	for id, st := range s.streams {
-		if st.keyID == keyID && st.service == svcName {
-			ids = append(ids, id)
-		}
-	}
-	s.mu.Unlock()
-	for _, id := range ids {
-		s.failStream(id, "服务已删除: "+svcName)
-	}
+	s.failStreamsForService(keyID, svcName, "服务已删除: "+svcName)
+	s.pushServiceList()
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -497,6 +497,7 @@ func (s *Server) handleDeleteKey(w http.ResponseWriter, r *http.Request) {
 	}
 	s.devices.DeleteByKey(keyID)
 	s.kickKey(keyID)
+	s.pushServiceList()
 	w.WriteHeader(http.StatusNoContent)
 }
 
