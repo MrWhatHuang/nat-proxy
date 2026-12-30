@@ -377,9 +377,14 @@
           const services = await invoke('receiver_services', { connId: st.conn_id, keyId: st.key_id });
           const mappings = await invoke('receiver_mappings', { connId: st.conn_id, keyId: st.key_id });
           next[sk(st.conn_id, st.key_id)] = { services, mappings };
-          // 服务端下发的服务里带密钥名，接收端用它补齐名称
-          if (!st.key_name && services && services.length && services[0].key_name) {
-            st.key_name = services[0].key_name;
+          // 服务端下发的服务列表是全局的（含所有密钥的服务），不能取
+          // services[0] 的 key_name——那只是列表第一条服务所属密钥的名字，
+          // 多个接收端密钥会因此显示成同一个名字。服务里的 key_id 是服务端
+          // 密钥 id（不是本地配置 key_id，而是 server_key_id），按它找本密钥的服务。
+          if (!st.key_name && services && services.length) {
+            const sid = st.server_key_id || st.key_id;
+            const own = services.find((v) => v.key_id === sid && v.key_name);
+            if (own) st.key_name = own.key_name;
           }
         } catch (e) { next[sk(st.conn_id, st.key_id)] = { services: [], mappings: [] }; }
       }
@@ -436,6 +441,46 @@
       (sub ? '<div class="card-sub">' + sub + '</div>' : '') + '</div></div>';
   }
 
+  // 接收端拿到的服务列表是服务端下发的全局列表（每个接收端密钥拿到的都是
+  // 同一份），按服务所属密钥 key_id 分组即「每个发送端一张卡片」。若按接收端
+  // 密钥逐张渲染，多个接收端密钥时就会出现多张内容相同的重复卡片。
+  function receiverGroups() {
+    const groups = [];
+    const byKey = new Map();
+    for (const st of statuses) {
+      if (st.role !== 'receiver') continue;
+      const data = receiverData[sk(st.conn_id, st.key_id)] || { services: [] };
+      for (const v of data.services || []) {
+        const gid = st.conn_id + '\u0000' + (v.key_id || v.key_name || '');
+        let g = byKey.get(gid);
+        if (!g) {
+          g = { connId: st.conn_id, keyId: v.key_id || '', keyName: v.key_name || '', services: [] };
+          byKey.set(gid, g);
+          groups.push(g);
+        }
+        if (!g.services.some((x) => x.name === v.name)) g.services.push(v);
+      }
+    }
+    return groups;
+  }
+
+  // 同一连接里任一在线的接收端会话都能映射全局服务，用它承接卡片上的操作。
+  function receiverChannel(connId) {
+    const list = statuses.filter((s) => s.role === 'receiver' && s.conn_id === connId);
+    return list.find((s) => s.state === 'online') || list[0] || null;
+  }
+
+  // 找出该服务已有的本地映射，以及持有它的接收端会话（映射属于某个接收端会话）。
+  function receiverMappingFor(connId, serviceName) {
+    for (const st of statuses) {
+      if (st.role !== 'receiver' || st.conn_id !== connId) continue;
+      const data = receiverData[sk(st.conn_id, st.key_id)];
+      const m = data && (data.mappings || []).find((x) => x.service === serviceName);
+      if (m) return { m, st };
+    }
+    return null;
+  }
+
   function renderReceiver() {
     const host = $('#receiver-cards');
     const recv = statuses.filter((s) => s.role === 'receiver');
@@ -443,12 +488,19 @@
       host.innerHTML = '<div class="panel"><div class="empty">还没有被批准为接收端的密钥。到「设置」添加服务端与密钥，并在服务端后台把它分配为接收端。</div></div>';
       return;
     }
-    host.innerHTML = recv.map((st) => {
-      const data = receiverData[sk(st.conn_id, st.key_id)] || { services: [], mappings: [] };
-      const services = data.services || [];
-      const mappings = data.mappings || [];
-      const svcRows = services.length ? services.map((v) => {
-        const m = mappings.find((x) => x.service === v.name);
+    const groups = receiverGroups();
+    if (!groups.length) {
+      host.innerHTML = '<div class="panel"><div class="empty">暂无可用服务（发送端离线或未配置服务）</div></div>';
+      return;
+    }
+    host.innerHTML = groups.map((g) => {
+      const chan = receiverChannel(g.connId);
+      const connRecv = statuses.filter((s) => s.role === 'receiver' && s.conn_id === g.connId);
+      const err = (connRecv.find((s) => s.error) || {}).error;
+      const onlineCount = g.services.filter((v) => v.online).length;
+      const svcRows = g.services.map((v) => {
+        const hit = receiverMappingFor(g.connId, v.name);
+        const m = hit ? hit.m : null;
         const mapped = !!m;
         let addrHtml = '';
         if (m) {
@@ -460,18 +512,19 @@
             '<button class="icon-btn" data-act="copy" data-text="' + esc(v.protocol === 'http' ? url : m.local_addr) + '" title="复制地址">' + COPY_ICON + '</button>' +
             '<span class="muted" style="font-size:11.5px">' + m.active_conns + ' / ' + m.total_conns + '</span></span>';
         }
+        const owner = hit ? hit.st : chan;
         const action = mapped
-          ? '<button class="sm danger" data-act="unmap" data-conn="' + esc(st.conn_id) + '" data-key="' + esc(st.key_id) + '" data-id="' + esc(m.id) + '">停止</button>'
-          : '<button class="sm primary" data-act="map" data-conn="' + esc(st.conn_id) + '" data-key="' + esc(st.key_id) + '" data-svc="' + esc(v.name) + '"' + (v.online ? '' : ' disabled') + '>映射</button>';
+          ? '<button class="sm danger" data-act="unmap" data-conn="' + esc(owner.conn_id) + '" data-key="' + esc(owner.key_id) + '" data-id="' + esc(m.id) + '">停止</button>'
+          : '<button class="sm primary" data-act="map" data-conn="' + esc(chan ? chan.conn_id : '') + '" data-key="' + esc(chan ? chan.key_id : '') + '" data-svc="' + esc(v.name) + '"' + (v.online ? '' : ' disabled') + '>映射</button>';
         return '<div class="svc"><span class="badge ' + esc(v.protocol) + '">' + esc(v.protocol) + '</span>' +
           '<div class="grow"><div class="name">' + esc(v.name) + '</div><div class="target mono">' + esc(v.target) + '</div></div>' +
           (v.online ? '<span class="badge on">在线</span>' : '<span class="badge off">离线</span>') +
           addrHtml + action + '</div>';
-      }).join('') : '<div class="muted" style="font-size:12px">暂无可用服务（发送端离线或未配置服务）</div>';
-      return '<div class="card">' + cardHead(connName(st.conn_id), '<span class="mono">' + esc(st.key_masked) + '</span> · ' + esc(stateLabel(st.state)), stateDot(st.state)) +
+      }).join('');
+      return '<div class="card">' + cardHead(g.keyName || g.keyId || '发送端', '<span class="muted">' + esc(connName(g.connId)) + ' · 发送端</span> · ' + onlineCount + ' / ' + g.services.length + ' 在线', onlineCount ? 'ok' : '') +
         '<div class="card-body"><div class="muted" style="font-size:11.5px">服务端上的发送端服务</div><div class="svc-list">' + svcRows + '</div></div>' +
-        '<div class="card-foot"><button class="sm" data-act="restart" data-conn="' + esc(st.conn_id) + '" data-key="' + esc(st.key_id) + '">重新连接</button>' +
-        (st.error ? '<span class="formerr" style="margin:0">' + esc(st.error) + '</span>' : '') + '</div></div>';
+        '<div class="card-foot">' + (chan ? '<button class="sm" data-act="restart" data-conn="' + esc(chan.conn_id) + '" data-key="' + esc(chan.key_id) + '">重新连接</button>' : '') +
+        (err ? '<span class="formerr" style="margin:0">' + esc(err) + '</span>' : '') + '</div></div>';
     }).join('');
   }
 

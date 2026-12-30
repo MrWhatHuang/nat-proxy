@@ -53,6 +53,9 @@ pub enum Registration {
     Approved {
         device_id: String,
         role: DeviceRole,
+        /// Server-side id of the key this device was approved under.
+        /// (Not the desktop's local config id — needed to match ServiceInfo.key_id.)
+        key_id: String,
     },
     /// Server rejected this device.
     Denied { device_id: String, reason: String },
@@ -247,7 +250,11 @@ pub async fn register_once(
                 .as_deref()
                 .and_then(DeviceRole::parse)
                 .ok_or_else(|| anyhow!("服务端返回了未知角色"))?;
-            Ok(Registration::Approved { device_id, role })
+            Ok(Registration::Approved {
+                device_id,
+                role,
+                key_id: resp.key_id.clone().unwrap_or_default(),
+            })
         }
         "device_pending" => Ok(Registration::Pending { device_id }),
         "device_denied" => Ok(Registration::Denied {
@@ -279,7 +286,7 @@ pub async fn wait_for_approval(
     info: &DeviceInfo,
     dial: &DialOptions,
     cancel: &CancellationToken,
-) -> Result<DeviceRole> {
+) -> Result<(DeviceRole, String)> {
     let mut backoff = Duration::from_secs(2);
     loop {
         if cancel.is_cancelled() {
@@ -290,7 +297,7 @@ pub async fn wait_for_approval(
             r = register_once(server, key, info, dial) => r,
         };
         match res {
-            Ok(Registration::Approved { role, .. }) => return Ok(role),
+            Ok(Registration::Approved { role, key_id, .. }) => return Ok((role, key_id)),
             Ok(Registration::Denied { reason, .. }) => {
                 bail!("设备被管理员拒绝: {reason}")
             }

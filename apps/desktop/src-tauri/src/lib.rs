@@ -166,6 +166,8 @@ struct Session {
     sender_status: Option<Arc<SenderStatus>>,
     /// last known device role once approved
     role: Arc<Mutex<Option<DeviceRole>>>,
+    /// server-side key id from device approval (matches ServiceInfo.key_id)
+    server_key_id: Arc<Mutex<Option<String>>>,
     /// last error / status text for the UI
     last_error: Arc<Mutex<Option<String>>>,
 }
@@ -246,6 +248,7 @@ fn save_config_cmd(state: State<'_, AppState>, config: AppConfig) -> Result<AppC
 struct KeyStatus {
     conn_id: String,
     key_id: String,
+    server_key_id: Option<String>,
     key_masked: String,
     key_name: Option<String>, // pulled from the server once approved
     role: Option<String>,
@@ -291,16 +294,18 @@ fn spawn_key(
     let cancel = CancellationToken::new();
     let role_slot: Arc<Mutex<Option<DeviceRole>>> = Arc::new(Mutex::new(None));
     let err_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let server_key_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let sender_status: Arc<SenderStatus> = Arc::new(SenderStatus::default());
 
     let rx_slot: Arc<tokio::sync::Mutex<Option<Receiver>>> =
         Arc::new(tokio::sync::Mutex::new(None));
-    let (role_slot2, err_slot2, sender2, cancel2, rx_slot2) = (
+    let (role_slot2, err_slot2, sender2, cancel2, rx_slot2, server_key_slot2) = (
         role_slot.clone(),
         err_slot.clone(),
         sender_status.clone(),
         cancel.clone(),
         rx_slot.clone(),
+        server_key_slot.clone(),
     );
     let server2 = server.clone();
     let keyval2 = keyval.clone();
@@ -308,15 +313,19 @@ fn spawn_key(
     let dial2 = dial.clone();
 
     tauri::async_runtime::spawn(async move {
-        let role = match wait_for_approval(&server2, &keyval2, &info2, &dial2, &cancel2).await {
-            Ok(r) => r,
-            Err(e) => {
-                *err_slot2.lock().unwrap() = Some(format!("{e:#}"));
-                return;
-            }
-        };
+        let (role, server_key_id) =
+            match wait_for_approval(&server2, &keyval2, &info2, &dial2, &cancel2).await {
+                Ok(r) => r,
+                Err(e) => {
+                    *err_slot2.lock().unwrap() = Some(format!("{e:#}"));
+                    return;
+                }
+            };
         if cancel2.is_cancelled() {
             return;
+        }
+        if !server_key_id.is_empty() {
+            *server_key_slot2.lock().unwrap() = Some(server_key_id);
         }
         *role_slot2.lock().unwrap() = Some(role);
         match role {
@@ -354,6 +363,7 @@ fn spawn_key(
         receiver: rx_slot,
         sender_status: Some(sender_status),
         role: role_slot,
+        server_key_id: server_key_slot,
         last_error: err_slot,
     };
     state.sessions.lock().unwrap().insert(sk, session);
@@ -435,7 +445,13 @@ fn stop_all(state: State<'_, AppState>) {
 #[tauri::command]
 async fn key_status(state: State<'_, AppState>) -> Result<Vec<KeyStatus>, String> {
     let cfg = state.config.lock().unwrap().clone();
-    let sessions: Vec<(String, Option<DeviceRole>, Option<String>, Option<Arc<SenderStatus>>)> = {
+    let sessions: Vec<(
+        String,
+        Option<DeviceRole>,
+        Option<String>,
+        Option<Arc<SenderStatus>>,
+        Option<String>,
+    )> = {
         let guard = state.sessions.lock().unwrap();
         guard
             .iter()
@@ -445,6 +461,7 @@ async fn key_status(state: State<'_, AppState>) -> Result<Vec<KeyStatus>, String
                     *s.role.lock().unwrap(),
                     s.last_error.lock().unwrap().clone(),
                     s.sender_status.clone(),
+                    s.server_key_id.lock().unwrap().clone(),
                 )
             })
             .collect()
@@ -457,6 +474,7 @@ async fn key_status(state: State<'_, AppState>) -> Result<Vec<KeyStatus>, String
             let mut st = KeyStatus {
                 conn_id: conn.id.clone(),
                 key_id: key.id.clone(),
+                server_key_id: None,
                 key_masked: mask_key(&key.key),
                 key_name: None,
                 role: None,
@@ -467,8 +485,9 @@ async fn key_status(state: State<'_, AppState>) -> Result<Vec<KeyStatus>, String
                 streams_total: 0,
                 streams_active: 0,
             };
-            if let Some((_, role, err, sender)) = sess {
+            if let Some((_, role, err, sender, server_key_id)) = sess {
                 st.error = err.clone();
+                st.server_key_id = server_key_id.clone();
                 if let Some(r) = role {
                     st.role = Some(r.as_str().to_string());
                     match r {
