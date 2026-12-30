@@ -315,7 +315,12 @@ func (c *wsConn) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (c *wsConn) Close() error                       { return c.conn.Close() }
+func (c *wsConn) Close() error { return c.conn.Close() }
+
+// CloseWrite sends a WebSocket close frame: a WebSocket has no half-close,
+// so this is how a finished direction lets the peer's Read see EOF.
+func (c *wsConn) CloseWrite() error { return c.writeFrame(0x8, nil) }
+
 func (c *wsConn) LocalAddr() net.Addr                { return c.conn.LocalAddr() }
 func (c *wsConn) RemoteAddr() net.Addr               { return c.conn.RemoteAddr() }
 func (c *wsConn) SetDeadline(t time.Time) error      { return c.conn.SetDeadline(t) }
